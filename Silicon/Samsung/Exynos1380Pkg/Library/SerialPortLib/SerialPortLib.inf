@@ -24,6 +24,8 @@
   IoLib
   PcdLib
   ArmLib
+  BaseMemoryLib
+  CacheMaintenanceLib
 
 [FixedPcd]
   gexynos1380PkgTokenSpaceGuid.PcdUart0Base

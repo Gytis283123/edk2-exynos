@@ -284,6 +284,12 @@ VOID PlatformInitialize(VOID)
   ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayDesc;
   EFI_STATUS Status;
 
+  // 0. First breath: this line lands in the persistent RAM console
+  //    (0xFD010000, served back as /proc/last_kmsg after the reset).
+  //    Its presence proves the PE entry, the shim, the FD copy and the
+  //    FD jump all worked - before any vectors or framebuffer access.
+  SerialPortWrite ((UINT8 *)"A54X PREPI ENTER, FD copy + jump ok\r\n", 37);
+
   // 1. Arm the early exception handler FIRST. From here on, any fault
   //    is visible (the handler blacks the screen out) and reported on
   //    the UART, and halts instead of resetting the phone.

@@ -44,6 +44,7 @@
 #include <Library/PcdLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/ArmLib.h>
+#include <Library/CacheMaintenanceLib.h>
 
 // uart0 register offsets (serial_s3c.h)
 #define S3C2410_ULCON   0x00
@@ -178,6 +179,58 @@ UartPutChar (
   MmioWrite8 (mUartBase + S3C2410_UTXH, (UINT8)Ch);
 }
 
+// ---- RAM console (survives reset) ---------------------------------------
+//
+// The kernel serves /proc/last_kmsg from the persistent RAM console at
+// 0xFD010000 ("log_kernel", 2 MB - the previous boot's kernel console).
+// Everything SerialPortWrite emits is mirrored there, so any reset
+// followed by a recovery/Android boot hands the full UEFI log back over
+// adb - no UART hardware involved.
+//
+// Layout: +0 u32 magic "A54X", +4 u32 byte count, +0x40 text. The count
+// is SHARED state: every module linking this library (SEC, DXE drivers)
+// reads and advances it in RAM, so interleaved writers append instead of
+// overwriting each other.
+//
+#define RAMCON_BASE    0xFD010000ULL
+#define RAMCON_MAGIC   0x58343541u            // "A54X"
+#define RAMCON_TEXT    0x40
+#define RAMCON_LIMIT   0x1F0000               // stay clear of log_s2d
+
+STATIC
+VOID
+RamConsoleAppend (
+  IN CONST UINT8  *Buf,
+  IN UINTN         Len
+  )
+{
+  volatile UINT8  *Base  = (volatile UINT8 *)(UINTN)RAMCON_BASE;
+  volatile UINT32 *Magic = (volatile UINT32 *)(UINTN)RAMCON_BASE;
+  volatile UINT32 *Count = (volatile UINT32 *)(UINTN)(RAMCON_BASE + 4);
+  UINT32           Len32;
+  UINTN            i;
+
+  if (*Magic != RAMCON_MAGIC) {
+    *Magic = RAMCON_MAGIC;
+    *Count = 0;
+  }
+
+  Len32 = *Count;
+  if (Len32 >= RAMCON_LIMIT || Len > (UINTN)(RAMCON_LIMIT - Len32)) {
+    return;                                   // console full - drop
+  }
+
+  for (i = 0; i < Len; i++) {
+    Base[RAMCON_TEXT + Len32 + i] = Buf[i];
+  }
+  *Count = Len32 + (UINT32)Len;
+
+  // DXE runs with the caches on: push the bytes out so the reset cannot
+  // eat them. With the MMU off (PrePi) this is a harmless no-op.
+  WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)RAMCON_BASE,
+                       RAMCON_TEXT + Len32 + Len + 128);
+}
+
 UINTN
 EFIAPI
 SerialPortWrite (
@@ -187,8 +240,16 @@ SerialPortWrite (
 {
   UINTN i;
 
-  if (Buffer == NULL || mUartBase == 0) {
+  if (Buffer == NULL || NumberOfBytes == 0) {
     return 0;
+  }
+
+  // Mirror to the persistent RAM console FIRST - this is the path that
+  // works even before the UART is initialized and after any fault.
+  RamConsoleAppend (Buffer, NumberOfBytes);
+
+  if (mUartBase == 0) {
+    return NumberOfBytes;
   }
 
   for (i = 0; i < NumberOfBytes; i++) {

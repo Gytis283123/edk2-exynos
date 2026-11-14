@@ -39,8 +39,22 @@ _Head:
 	b	_Start
 
 _Start:
+	/* RAM console reset + entry marker (SerialPortLib.c mirrors every
+	   later print here): 0xFD010000 is served back as /proc/last_kmsg
+	   after the reset, so even a fault before PrePi leaves its trace.
+	   magic "A54X", count 0, marker "SHIMRUN\n". */
+	ldr	x9, ramcon_base
+	ldr	w10, ramcon_magic
+	str	w10, [x9]
+	str	wzr, [x9, #4]
+	ldr	x10, shim_mark
+	add	x11, x9, #0x40
+	str	x10, [x11]
+	mov	w12, #8
+	str	w12, [x9, #4]
+
 	/* Earliest-possible beacon: white over the S-Boot splash.
-	   splash unchanged -> never jumped / fb locked; white -> alive. */
+	   Disabled by default - see the FB_PIXELS comment above. */
 #if FB_PIXELS != 0
 	ldr	x9, beacon_base
 	mov	w10, #0xffff
@@ -88,6 +102,12 @@ beacon_base:
 beacon_pixels:
 	.long	FB_PIXELS
 #endif
+ramcon_base:
+	.quad	0xFD010000
+ramcon_magic:
+	.long	0x58343541
+shim_mark:
+	.quad	0x0A4E55424D494853
 
 /* _Payload marks the first byte AFTER this stub - the FD starts there. */
 _Payload:
