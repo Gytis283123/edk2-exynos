@@ -291,6 +291,9 @@ export GCC5_AARCH64_PREFIX="${CROSS_COMPILE}"
 export CLANG38_AARCH64_PREFIX="${CROSS_COMPILE}"
 export PACKAGES_PATH="$_EDK2:$_EDK2_PLATFORMS:$_SIMPLE_INIT:$PWD:$PWD/GPLDrivers"
 export WORKSPACE="${OUTDIR}/workspace"
+# Point BaseTools at the resolved EDK2 checkout so the linker finds
+# Scripts/GccBase.lds regardless of where the tree lives.
+export EDK_TOOLS_PATH="${_EDK2}/BaseTools"
 GITCOMMIT="$(git describe --tags --always)"||GITCOMMIT="unknown"
 export GITCOMMIT
 echo > ramdisk

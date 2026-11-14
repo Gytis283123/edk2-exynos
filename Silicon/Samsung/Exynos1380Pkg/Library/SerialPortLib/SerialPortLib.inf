@@ -1,0 +1,31 @@
+## @file
+# SerialPortLib for Exynos 1380 (S5E8835) USI uart0
+#
+# Copyright (c) 2024, Galaxy A54 5G port contributors.
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = SerialPortLib
+  FILE_GUID                      = 6E5A11D0-3B7C-4F2E-9D48-81A5C0E9F331
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SerialPortLib
+
+[Sources]
+  SerialPortLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ArmPkg/ArmPkg.dec
+  Silicon/Samsung/Exynos1380Pkg/exynos1380.dec
+
+[LibraryClasses]
+  IoLib
+  PcdLib
+  ArmLib
+
+[FixedPcd]
+  gexynos1380PkgTokenSpaceGuid.PcdUart0Base
+  gexynos1380PkgTokenSpaceGuid.PcdUart0InputClockHz
+  gexynos1380PkgTokenSpaceGuid.PcdUart0BaudRate
