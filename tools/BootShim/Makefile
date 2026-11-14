@@ -6,13 +6,19 @@ CROSS_COMPILE     ?= $(TARGET)-
 CC                = $(CROSS_COMPILE)gcc
 OBJCOPY           = $(CROSS_COMPILE)objcopy
 
+# Early framebuffer beacon (see BootShim.S _Start). Defaults target the
+# Galaxy A54 (fb 0xFA200000, 1080x2340 pixels); override on the make
+# command line, or set FB_PIXELS=0 to disable.
+FB_BASE           ?= 0xFA200000
+FB_PIXELS         ?= 0x268FE0
+
 all: BootShim.elf BootShim.bin BootShim.Dualboot.elf BootShim.Dualboot.bin
 
 BootShim.bin: BootShim.elf
 	$(OBJCOPY) -O binary $< $@
 
 BootShim.elf: BootShim.S
-	$(CC) -c $< -o $@ -DUEFI_BASE=$(UEFI_BASE) -DUEFI_SIZE=$(UEFI_SIZE)
+	$(CC) -c $< -o $@ -DUEFI_BASE=$(UEFI_BASE) -DUEFI_SIZE=$(UEFI_SIZE) -DFB_BASE=$(FB_BASE) -DFB_PIXELS=$(FB_PIXELS)
 
 BootShim.Dualboot.bin: BootShim.Dualboot.elf
 	$(OBJCOPY) -O binary $< $@
