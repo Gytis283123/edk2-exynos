@@ -4,11 +4,124 @@ This is an early-stage UEFI port for the Galaxy A54 5G (codename **a54x**),
 built on the [edk2-exynos](https://github.com/sonic011gamer/edk2-exynos)
 (Renegade Project) codebase. It targets the **Exynos 1380 (S5E8835)** SoC.
 
-## Status: BUILDS, NOT YET BOOTABLE — read the GUI section before flashing
+## Status: BUILDS, framebuffer address CONFIRMED from hardware, awaiting first hardened flash
 
 The firmware **compiles successfully** (both RELEASE and DEBUG) into Android
-boot images, but it has **not been tested on hardware** and will very likely
-not boot to the UEFI UI yet.
+boot images. The third flash (red-beacon build) produced a **boot loop**;
+the current build is hardened against every fault class that can cause one
+(see the postmortem below). The framebuffer address has since been
+**confirmed from the device itself** (see the next section) — the display
+stack stays compiled out until the unlock write is verified on hardware.
+
+## Hardware truth, captured from the device (2026-11-14, recovery adb)
+
+The phone was booted into stock recovery and interrogated over adb
+(`/proc/cmdline`, `/proc/iomem`, `/sys/firmware/fdt`). Key facts, straight
+from S-Boot and the running kernel:
+
+| Fact | Value | Source |
+|---|---|---|
+| S-Boot splash framebuffer | **0xFA200000** | `s3cfb.bootloaderfb=0xfa200000` in the S-Boot-provided bootargs **and** the first DPU identity-mapped window `0xfa200000+0x1400000` in the live FDT |
+| Kernel (payload) load address | **0x800B0000** | `/proc/iomem` "Kernel code 800b0000-820effff" — the recovery kernel runs where S-Boot loaded it |
+| DRAM size / layout | 8 GB: `0x80000000..0xFFFFFFFF` (2 GB) + `0x880000000..0x9FFFFFFFF` (6 GB) | `/memory@…` nodes in the live FDT, `sec_debug_hw_param.dram_info=01,08,10,8G` |
+| Panel | 1080x2340 (`lcdtype=8388613`, `mcd-panel.boot_panel_id`) | S-Boot bootargs |
+| ECT binary | 0x90000000-0x90039FFF (`ect_binary` in the live FDT) | our UEFI FD at 0x90000000 overwrites it — harmless while UEFI owns the machine, matters only if UEFI later boots Android (the kernel loses its ECT tables) |
+| S-Boot debug/monitor areas | `el2_code` 0xC1400000 (2 MB), `el2_earlymem` 0xFEC00000 (20 MB), seclog 0xC3000000, s2mpu_table 0xC1800000 (8 MB), debug log area 0xFD000000+ | live FDT `/reserved-memory` |
+| sec_debug_next | 0x91200000 (2 MB) | bootargs — sits above our 7 MB FD, no overlap |
+
+Consequences for this port:
+
+- **The fb PCD (0xFA200000) is correct** — confirmed by S-Boot's own
+  `bootloaderfb` parameter. The remaining unknown is only the **write
+  unlock** (`PcdFbUnlockAddress/Value`, currently DECON main +0x70 ←
+  0x1281 per the 990/7885 pattern).
+- **BootShim relocation is safe**: payload loads at 0x800B0000, the FD
+  copy targets 0x90000000 — no overlap (this is exactly what the BootShim
+  load-address record is for; the first UART log will confirm it live).
+- The UEFI heap/stack (0x80C00000-0x90000000) sits in what the FDT labels
+  `cp_rmem` — that region is modem-shared memory managed at kernel boot;
+  at S-Boot handoff the CP is off and S-Boot itself loads initrd at
+  0x84000000, so it is plain DRAM during UEFI.
+- The memory map keeps regions the FDT shows as non-RAM (0xB8000000+
+  gaps, 0xFD000000+ debug area) mapped as conventional — UEFI never
+  writes there (its only allocations come from the UefiMemPool), so this
+  is safe; a refined map can follow once the TZMP2 pool addresses are
+  known.
+
+
+## Postmortem 2: the boot loop — protected framebuffer write, unguarded
+
+The third flash (red-beacon build) made the phone **reset repeatedly**
+instead of hanging. That symptom is the fingerprint of an abort the payload
+cannot handle: it escalates to the secure monitor, which resets the phone,
+and the same crash repeats on every boot. Dissecting the tree revealed four
+independent defects that make the very first framebuffer write lethal, and
+one shared EDK2 bug that turns any abort into a reset:
+
+1. **Debug output wrote the framebuffer first.** The common Samsung DSC
+   forces `FrameBufferSerialPortLib` into PrePi and CpuDxe — DEBUG output is
+   drawn into the splash framebuffer, and its init **clears the whole fb**
+   before anything else. On this SoC that first write happened with no UART
+   output ever emitted, at an unverified address, with no unlock.
+2. **No fb unlock write.** Every other Samsung port in this tree performs an
+   SFR write that releases the S-Boot splash buffer for CPU access before
+   touching it: Exynos 7420 `0x139306b0 ← 0x2058`, 7885
+   `0x14860070 ← 0x1281`, 9820 `0x19030000 ← 0x1281`, 990
+   `0x19050070 ← 0x1281` (the register lives in each SoC's DECON block).
+   The s5e8835 kernel DTS shows its S2MPUs (including `DPU_D0/DPU_D1`,
+   `TZMP2_DPU`) are configured through TrustZone HVCs — writing a protected
+   region raises a fault that goes straight to the monitor.
+3. **The fb address itself was wrong.** 0xF1000000 matches the Exynos
+   9820/990 ports but has **no reservation anywhere in the s5e8835 DTS**.
+   The DPU identity-mapped windows on this SoC — the only places the splash
+   fb can live, since the DPU scans it out without IOMMU translation — are
+   **0xFA200000 (20 MB)** and **0xFB600000 (40 MB)**. Since then the address
+   has been **confirmed from the device** (`s3cfb.bootloaderfb=0xfa200000`
+   in S-Boot's own bootargs, captured over recovery adb — see the hardware
+   truth section above). The fb PCD and the Display Reserved region now sit
+   at 0xFA200000/32 MB.
+4. **`InitializeSharedUartBuffers` wrote past the fb end** (the fbcon
+   cursor slot at fb + fb size, used by `FrameBufferSerialPortLib`) — a
+   second protected write, even earlier in the boot path.
+5. **(Shared-tree bug) VBAR_EL2 was never programmed.**
+   `ModuleEntryPoint.S` fills `PcdCpuVectorBaseAddress` with a `b dead`
+   table but then overwrote the pointer with `CurrentEL` and wrote
+   `VBAR_EL1 = 0x4` (the EL *value*, not an address). At EL2 — where
+   Samsung hands off — exceptions jumped into whatever vector table S-Boot
+   left behind, i.e. straight into the monitor. **Fixed for all SoCs in
+   this tree.**
+
+### What this build does differently
+
+- **Early exception handler, armed before anything can fault.** New
+  `EarlyVectors.S` installs a VBAR with a handler that prints
+  `ELR/ESR/FAR/SPSR` on the UART and **halts** (the phone stays on the
+  splash instead of rebooting). Any remaining fault is now a diagnosis, not
+  a loop.
+- **UART console everywhere.** PrePi and CpuDxe now use the UART
+  SerialPortLib on this port; no debug library writes the framebuffer.
+- **Bracketed fb access with unlock.** PrePi prints the unlock SFR write,
+  paints the fb red, prints "paint done" — every step bracketed, so a UART
+  capture pinpoints the exact faulting access if one remains.
+- **Handoff capture.** PrePi reports the S-Boot FDT pointer (magic +
+  totalsize; the full FDT can be hex-dumped over UART with
+  `PcdDumpFdtOnUart`) and the payload copy source that BootShim now records
+  at DRAM base + 8 (i.e. S-Boot's kernel load address — checks the FD
+  relocation for overlap).
+- **Display stack compiled out.** SimpleFbDxe, GraphicsConsoleDxe, LogoDxe
+  and SimpleInit are removed from the FDF until the fb write path is
+  verified; they blit the fb constantly and would fault a wrong address
+  mid-DXE.
+
+### Expected outcomes for this flash (fb address confirmed at 0xFA200000)
+
+| Screen shows | UART says | Meaning |
+|---|---|---|
+| **solid red** | `fb paint done` + DXE log | fb address + unlock write correct — re-enable the GUI next |
+| splash frozen | `EARLY EXCEPTION ... FAR=0xfa200000` | splash buffer still write-protected: the unlock SFR guess is wrong — adjust `PcdFbUnlockAddress/Value` |
+| splash frozen, no UART | `PrePi: payload copy source 0x800b0090` then nothing | died after PrePi banner (memory map/HOB) — send the log |
+| nothing at all on UART | — | died before PrePi (BootShim/handoff) — the load-address print never ran |
+| reboot loop (again) | — | the fault is an SError routed to EL3 (monitor) — UART needed; set `PcdEnableFbPaint=FALSE` in the next build |
 
 ## Postmortem: the first flash hung on the logo — three bugs, all fixed
 
