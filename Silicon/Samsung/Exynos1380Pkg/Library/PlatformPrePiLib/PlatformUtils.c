@@ -192,6 +192,71 @@ UartHexDump (
   }
 }
 
+//
+// Monitor-side S2MPU grant. On this S2MPU generation (v1.2) region
+// permissions are owned by the secure monitor; the kernel grants access
+// through exynos_s2mpu_set_stage2_ap(), which wraps
+//
+//   exynos_hvc(HVC_FID_SET_S2MPU, subsys_idx, base, size, ap)
+//
+// with HVC_FID_SET_S2MPU = 0xC6000100 and ap = 0 (none) / 1 (RO) /
+// 2 (WO) / 3 (RW). subsys_idx indexes the s5e8835 DTS s2mpu
+// subsystem-names list: "DPU" = 11, "TZMP2_DPU" = 17. Samsung routes
+// HVC to the monitor (the kernel issues these from EL1), so the same
+// call works from our EL2 handoff. Returns x0: 0 = HVC_OK.
+//
+STATIC
+UINT64
+S2mpuHvcGrant (
+  IN UINT64  SubsysIdx,
+  IN UINT64  Base,
+  IN UINT64  Size,
+  IN UINT64  Ap
+  )
+{
+  register UINT64 x0 __asm__ ("x0") = 0xC6000100ULL;
+  register UINT64 x1 __asm__ ("x1") = SubsysIdx;
+  register UINT64 x2 __asm__ ("x2") = Base;
+  register UINT64 x3 __asm__ ("x3") = Size;
+  register UINT64 x4 __asm__ ("x4") = Ap;
+
+  __asm__ volatile (
+    "hvc #0"
+    : "+r" (x0)
+    : "r" (x1), "r" (x2), "r" (x3), "r" (x4)
+    : "memory", "cc");
+
+  return x0;
+}
+
+//
+// Grant the CPU RW on the splash framebuffer region through the monitor
+// for both DPU-related subsystems, and report the return codes. A
+// rejected grant returns an error code (no fault), so this is safe to
+// attempt before the writability probe.
+//
+STATIC
+VOID
+FbHvcUnlock (
+  VOID
+  )
+{
+  UINT64 RetDpu;
+  UINT64 RetTzDpu;
+  UINT64 Base = (UINT64)FixedPcdGet32 (PcdMipiFrameBufferAddress);
+  UINT64 Size = 0x02000000;   // Display Reserved region (32 MB)
+  CHAR8  Line[128];
+
+  RetDpu   = S2mpuHvcGrant (11, Base, Size, 3);   // "DPU"
+  RetTzDpu = S2mpuHvcGrant (17, Base, Size, 3);   // "TZMP2_DPU"
+
+  AsciiSPrint (
+    Line, sizeof (Line),
+    "PrePi: HVC SET_S2MPU DPU=%lx TZMP2_DPU=%lx (0=OK)\r\n",
+    RetDpu, RetTzDpu);
+  SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+}
+
 VOID PlatformInitialize(VOID)
 {
   ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayDesc;
@@ -215,21 +280,20 @@ VOID PlatformInitialize(VOID)
   // 4. Framebuffer beacon, fully bracketed. The S-Boot splash buffer is
   //    DPU/S2MPU-owned until released, so first unlock it (every
   //    Samsung port in this tree performs this SFR write; see
-  //    Paint in two visible phases, without any unlock write first
-  //    (PcdFbUnlockAddress=0 this build): the very first S-Boot-adjacent
-  //    guess at an unlock SFR was itself a fault suspect, and a frozen
-  //    splash with NO red is ambiguous between "unlock SFR write faulted"
-  //    and "first fb write faulted". Removing the unlock from the path
-  //    makes the screen answer one question per flash:
+  //    Paint in two visible phases. First try the monitor-side S2MPU
+  //    grant (HVC SET_S2MPU for the "DPU"/"TZMP2_DPU" subsystems - the
+  //    same call the kernel's exynos_s2mpu driver uses; a rejected grant
+  //    returns an error, it cannot fault), then the optional legacy SFR
+  //    unlock (disabled, PcdFbUnlockAddress=0), then the paint:
   //
   //    red band, then full red  -> CPU writes to the splash buffer work
-  //                                as handed off; no unlock needed at all
-  //    frozen splash, no red    -> the first fb write faulted: the splash
-  //                                buffer is CPU-write-protected and the
-  //                                real unlock (likely a monitor HVC on
-  //                                this S2MPU generation) must come from
-  //                                S-Boot's own code
+  //                                (granted or never locked)
+  //    frozen splash, no red    -> the first fb write faulted even after
+  //                                the HVC grant: the monitor rejected it
+  //                                and the splash buffer stays protected
   if (FixedPcdGetBool (PcdEnableFbPaint)) {
+    FbHvcUnlock ();
+
     if (FixedPcdGet32 (PcdFbUnlockAddress) != 0) {
       DEBUG((EFI_D_INFO,
           "PrePi: fb unlock SFR 0x%08x <- 0x%08x\r\n",
