@@ -38,6 +38,7 @@
 #include <Library/PlatformPrePiLib.h>
 
 #include "PlatformUtils.h"
+#include "DebugScreen.h"
 
 //
 // S-Boot handoff scratch area, filled by the payload entry stubs:
@@ -70,20 +71,20 @@ EarlyExceptionHandler (
   CHAR8  Line[192];
   UINTN  Spin;
 
-  // Make the fault visible: black out the whole splash framebuffer. If
-  // THIS write faults too (fb write-protected), the re-entrancy guard
-  // parks the second entry in a silent loop instead of recursing.
+  // Make the fault visible: black out the whole splash framebuffer, then
+  // print the fault context ON SCREEN as hex digits (no UART needed to
+  // read it). If THIS write faults too (fb write-protected), the
+  // re-entrancy guard parks the second entry in a silent loop instead of
+  // recursing.
   if (!mInExceptionHandler) {
     mInExceptionHandler = TRUE;
-    {
-      volatile UINT32 *Fb =
-        (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
-      UINT32 Pixels = FixedPcdGet32 (PcdMipiFrameBufferWidth) *
-                      FixedPcdGet32 (PcdMipiFrameBufferHeight);
-      while (Pixels--) {
-        *Fb++ = 0x00000000;   // black: identical in RGB and BGR orders
-      }
-    }
+    DebugScreenFill (DEBUG_SCREEN_COLOR_BLACK);
+    DebugScreenText (16, 16,  "ELR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (112, 16, Elr, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (16, 64,  "ESR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (112, 64, Esr, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (16, 112, "FAR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (112, 112, Far, DEBUG_SCREEN_COLOR_WHITE);
     mInExceptionHandler = FALSE;
   }
 
@@ -324,21 +325,31 @@ VOID PlatformInitialize(VOID)
     }
   }
 
-  // 3. UART debug console (S-Boot continuation: pads only, bounded
+  // 3. On-screen phase markers: each digit (black on white, accumulating
+  //    left to right) is drawn after its step completes, so a photo of
+  //    the screen shows exactly how far boot got without any UART.
+  //    1 = fb painted, 2 = UART alive, 3 = S2MPU grants done,
+  //    4 = handoff state reported.
+  DebugScreenText (16, 16, "1", DEBUG_SCREEN_COLOR_BLACK);
+
+  // 4. UART debug console (S-Boot continuation: pads only, bounded
   //    polls). No framebuffer debug console is linked in this port.
   UartInit();
+  DebugScreenText (56, 16, "2", DEBUG_SCREEN_COLOR_BLACK);
 
   DEBUG((EFI_D_INFO, "PrePi: early exceptions armed, paint done, UART alive\n"));
 
-  // 4. Monitor-side S2MPU grant for the fb region - AFTER the paint so
+  // 5. Monitor-side S2MPU grant for the fb region - AFTER the paint so
   //    a faulting HVC (or a fault anywhere before the paint) can never
   //    mask the writability answer. The grants persist and serve the
   //    DXE-phase GUI; the return codes go to the UART log.
   FbHvcUnlock ();
+  DebugScreenText (96, 16, "3", DEBUG_SCREEN_COLOR_BLACK);
 
-  // 5. Report the handoff state (S-Boot FDT pointer + payload copy
+  // 6. Report the handoff state (S-Boot FDT pointer + payload copy
   //    source). With PcdDumpFdtOnUart the whole FDT follows as hex.
   ReportHandoffState();
+  DebugScreenText (136, 16, "4", DEBUG_SCREEN_COLOR_BLACK);
 
   // Sanity-check the display region against the configured framebuffer.
   // The memory map carves a 32 MB "Display Reserved" region over the

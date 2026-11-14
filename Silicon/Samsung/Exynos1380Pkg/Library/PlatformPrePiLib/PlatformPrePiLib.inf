@@ -18,6 +18,7 @@
 
 [Sources]
   PlatformUtils.c
+  DebugScreen.c
   EarlyVectors.S
 
 [Packages]
