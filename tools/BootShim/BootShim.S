@@ -13,13 +13,18 @@
  * load address at DRAM base+8 and jumps into the FD.
  *
  * Beacon defaults target the Galaxy A54 (fb 0xFA200000, 1080x2340);
- * override FB_BASE / FB_PIXELS from the Makefile, FB_PIXELS=0 disables.
+ * override FB_BASE / FB_PIXELS from the Makefile. DISABLED by default:
+ * the beacon runs BEFORE any exception vectors exist, so a locked
+ * splash buffer turns its first write into an instant monitor reset
+ * (observed on hardware with the PE entry fix - LK finally jumped
+ * into the payload and the pre-vector beacon reset the phone <1 s).
+ * PrePi paints the fb with vectors armed instead.
  */
 #ifndef FB_BASE
 #define FB_BASE 0xFA200000
 #endif
 #ifndef FB_PIXELS
-#define FB_PIXELS 0x268FE0
+#define FB_PIXELS 0
 #endif
 
 .text

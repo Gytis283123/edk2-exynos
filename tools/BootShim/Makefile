@@ -8,9 +8,11 @@ OBJCOPY           = $(CROSS_COMPILE)objcopy
 
 # Early framebuffer beacon (see BootShim.S _Start). Defaults target the
 # Galaxy A54 (fb 0xFA200000, 1080x2340 pixels); override on the make
-# command line, or set FB_PIXELS=0 to disable.
+# command line. DISABLED by default: the beacon runs before exception
+# vectors exist - on the A54 the protected splash buffer made its first
+# write reset the phone instantly. PrePi paints with vectors armed.
 FB_BASE           ?= 0xFA200000
-FB_PIXELS         ?= 0x268FE0
+FB_PIXELS         ?= 0
 
 all: BootShim.elf BootShim.bin BootShim.Dualboot.elf BootShim.Dualboot.bin
 
