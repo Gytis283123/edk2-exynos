@@ -53,8 +53,12 @@
 #define FDT_MAGIC_BETREE  0xD00DFEEDu
 
 // Early exception handler: armed by EarlyExceptionsInstall() before
-// anything else in this file can fault. Prints the fault context on the
-// debug UART and halts (never returns).
+// anything else in this file can fault. PAINTS the whole framebuffer
+// solid black first (a fault becomes visible on the phone without a
+// UART), then prints the fault context on the debug UART, then halts
+// (never returns).
+STATIC volatile BOOLEAN mInExceptionHandler = FALSE;
+
 VOID
 EarlyExceptionHandler (
   IN UINT64  Elr,
@@ -65,6 +69,23 @@ EarlyExceptionHandler (
 {
   CHAR8  Line[192];
   UINTN  Spin;
+
+  // Make the fault visible: black out the whole splash framebuffer. If
+  // THIS write faults too (fb write-protected), the re-entrancy guard
+  // parks the second entry in a silent loop instead of recursing.
+  if (!mInExceptionHandler) {
+    mInExceptionHandler = TRUE;
+    {
+      volatile UINT32 *Fb =
+        (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
+      UINT32 Pixels = FixedPcdGet32 (PcdMipiFrameBufferWidth) *
+                      FixedPcdGet32 (PcdMipiFrameBufferHeight);
+      while (Pixels--) {
+        *Fb++ = 0x00000000;   // black: identical in RGB and BGR orders
+      }
+    }
+    mInExceptionHandler = FALSE;
+  }
 
   AsciiSPrint (
     Line, sizeof (Line),
@@ -263,90 +284,61 @@ VOID PlatformInitialize(VOID)
   EFI_STATUS Status;
 
   // 1. Arm the early exception handler FIRST. From here on, any fault
-  //    is reported on the UART and halts instead of resetting the phone.
+  //    is visible (the handler blacks the screen out) and reported on
+  //    the UART, and halts instead of resetting the phone.
   EarlyExceptionsInstall();
 
-  // 2. UART debug console (S-Boot continuation: pads only, bounded
-  //    polls). No framebuffer debug console is linked in this port, so
-  //    the very first fb access below is ours and bracketed.
+  // 2. Framebuffer beacon FIRST - before any other device access, so
+  //    the screen alone answers "is the splash buffer CPU-writable and
+  //    did the payload reach PrePi?" without a UART. White (0x00FFFFFF)
+  //    is byte-order-proof: it renders white in RGB and BGR alike.
+  //
+  //    full white        -> fb writable, PrePi runs, boot continues
+  //    white top band    -> fb writable, later fault (handler blacks
+  //                         the rest out afterwards)
+  //    BLACK screen      -> a fault was caught anywhere in PrePi, and
+  //                         the handler's own fb write worked
+  //    frozen splash     -> the very first fb write faulted (splash
+  //                         buffer CPU-protected) or the payload died
+  //                         before PrePi
+  if (FixedPcdGetBool (PcdEnableFbPaint)) {
+    volatile UINT32 *Fb =
+      (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
+    UINT32 Width  = FixedPcdGet32 (PcdMipiFrameBufferWidth);
+    UINT32 Height = FixedPcdGet32 (PcdMipiFrameBufferHeight);
+    UINT32 Row;
+    UINT32 Col;
+
+    // Phase A: top 64 rows.
+    for (Row = 0; Row < 64 && Row < Height; Row++) {
+      for (Col = 0; Col < Width; Col++) {
+        Fb[Row * Width + Col] = 0x00FFFFFF;
+      }
+    }
+
+    // Phase B: the rest of the framebuffer.
+    for (Row = 64; Row < Height; Row++) {
+      for (Col = 0; Col < Width; Col++) {
+        Fb[Row * Width + Col] = 0x00FFFFFF;
+      }
+    }
+  }
+
+  // 3. UART debug console (S-Boot continuation: pads only, bounded
+  //    polls). No framebuffer debug console is linked in this port.
   UartInit();
 
-  DEBUG((EFI_D_INFO, "PrePi: early exceptions armed, UART alive\n"));
+  DEBUG((EFI_D_INFO, "PrePi: early exceptions armed, paint done, UART alive\n"));
 
-  // 3. Report the handoff state (S-Boot FDT pointer + payload copy
+  // 4. Monitor-side S2MPU grant for the fb region - AFTER the paint so
+  //    a faulting HVC (or a fault anywhere before the paint) can never
+  //    mask the writability answer. The grants persist and serve the
+  //    DXE-phase GUI; the return codes go to the UART log.
+  FbHvcUnlock ();
+
+  // 5. Report the handoff state (S-Boot FDT pointer + payload copy
   //    source). With PcdDumpFdtOnUart the whole FDT follows as hex.
   ReportHandoffState();
-
-  // 4. Framebuffer beacon, fully bracketed. The S-Boot splash buffer is
-  //    DPU/S2MPU-owned until released, so first unlock it (every
-  //    Samsung port in this tree performs this SFR write; see
-  //    Paint in two visible phases. First try the monitor-side S2MPU
-  //    grant (HVC SET_S2MPU for the "DPU"/"TZMP2_DPU" subsystems - the
-  //    same call the kernel's exynos_s2mpu driver uses; a rejected grant
-  //    returns an error, it cannot fault), then the optional legacy SFR
-  //    unlock (disabled, PcdFbUnlockAddress=0), then the paint:
-  //
-  //    red band, then full red  -> CPU writes to the splash buffer work
-  //                                (granted or never locked)
-  //    frozen splash, no red    -> the first fb write faulted even after
-  //                                the HVC grant: the monitor rejected it
-  //                                and the splash buffer stays protected
-  if (FixedPcdGetBool (PcdEnableFbPaint)) {
-    FbHvcUnlock ();
-
-    if (FixedPcdGet32 (PcdFbUnlockAddress) != 0) {
-      DEBUG((EFI_D_INFO,
-          "PrePi: fb unlock SFR 0x%08x <- 0x%08x\r\n",
-          FixedPcdGet32 (PcdFbUnlockAddress),
-          FixedPcdGet32 (PcdFbUnlockValue)));
-      MmioWrite32 (
-        FixedPcdGet32 (PcdFbUnlockAddress),
-        FixedPcdGet32 (PcdFbUnlockValue));
-    } else {
-      DEBUG((EFI_D_INFO, "PrePi: fb unlock SKIPPED (PcdFbUnlockAddress=0)"
-          " - testing raw fb writability\r\n"));
-    }
-
-    DEBUG((EFI_D_INFO,
-        "PrePi: painting fb 0x%08x (%dx%d, %d Bpp) red\n",
-        FixedPcdGet32 (PcdMipiFrameBufferAddress),
-        FixedPcdGet32 (PcdMipiFrameBufferWidth),
-        FixedPcdGet32 (PcdMipiFrameBufferHeight),
-        FixedPcdGet32 (PcdMipiFrameBufferPixelBpp)));
-
-    {
-      volatile UINT32 *Fb =
-        (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
-      UINT32 Width  = FixedPcdGet32 (PcdMipiFrameBufferWidth);
-      UINT32 Height = FixedPcdGet32 (PcdMipiFrameBufferHeight);
-      UINT32 Row;
-
-      // Phase A: top 64 rows in red - a visible marker that CPU writes
-      // to the splash buffer work at all. A red band plus a hang means
-      // the fb is writable and something later faults; a plain frozen
-      // splash means the very first write faulted.
-      for (Row = 0; Row < 64 && Row < Height; Row++) {
-        UINT32 Col;
-        for (Col = 0; Col < Width; Col++) {
-          Fb[Row * Width + Col] = 0x00FF0000;   // RGB888 red
-        }
-      }
-      DEBUG((EFI_D_INFO, "PrePi: fb phase A (top band) painted\n"));
-
-      // Phase B: the rest of the framebuffer.
-      for (Row = 64; Row < Height; Row++) {
-        UINT32 Col;
-        for (Col = 0; Col < Width; Col++) {
-          Fb[Row * Width + Col] = 0x00FF0000;   // RGB888 red
-        }
-      }
-      DEBUG((EFI_D_INFO, "PrePi: fb paint done\n"));
-    }
-  } else {
-    DEBUG((EFI_D_INFO,
-        "PrePi: PcdEnableFbPaint=FALSE - no framebuffer access this "
-        "boot\n"));
-  }
 
   // Sanity-check the display region against the configured framebuffer.
   // The memory map carves a 32 MB "Display Reserved" region over the
