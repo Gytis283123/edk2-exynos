@@ -1,6 +1,8 @@
 ARCH              = arm64
 TARGET            = aarch64-linux-gnu
-CROSS_COMPILE     = $(TARGET)-
+# build.sh exports CROSS_COMPILE (e.g. aarch64-none-linux-gnu- for the
+# standalone ARM toolchain); the distro default stays the fallback.
+CROSS_COMPILE     ?= $(TARGET)-
 CC                = $(CROSS_COMPILE)gcc
 OBJCOPY           = $(CROSS_COMPILE)objcopy
 

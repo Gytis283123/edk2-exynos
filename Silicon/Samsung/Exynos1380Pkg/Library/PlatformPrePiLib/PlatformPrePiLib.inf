@@ -62,7 +62,7 @@
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferWidth
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferHeight
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferPixelBpp
-  gSamsungTokenSpaceGuid.PcdFdBaseAddress
+  gArmTokenSpaceGuid.PcdFdBaseAddress
   gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress
   gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue
   gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint
