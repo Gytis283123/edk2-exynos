@@ -58,6 +58,17 @@ _CopyLoop:
 	ldr	x5, _StackBase
 
 _Entry:
+	/* Record where S-Boot loaded this payload into DRAM base + 8,
+	   right next to the FDT pointer that the EDK2 entry stub stores
+	   at DRAM base + 0 ("oh my fdt"). x1 still holds the address of
+	   _Payload inside the loaded image, i.e. load address + the size
+	   of this stub. Purely informational: PrePi prints both values on
+	   the debug UART so the bootloader's kernel load address and any
+	   overlap with UEFI_BASE can be diagnosed from one boot log.
+	   DRAM base + 8 is free memory on every supported SoC. */
+	mov	x7, #0x80000000
+	str	x1, [x7, #8]
+
 	br	x5
 
 _Dead:

@@ -51,11 +51,25 @@
   gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x80C50000         # DXE Heap base address
   gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0F3B0000         # UefiMemorySize, DXE heap size
 
-  # Frame buffer: A54 5G panel is 1080x2340. The address is the S-Boot
-  # cont-splash assumption (0xF1000000, matching the Display Reserved
-  # region in PlatformMemoryMapLib) and MUST be confirmed on hardware;
-  # the kernel DTS does not reserve this area for display.
-  gSamsungTokenSpaceGuid.PcdMipiFrameBufferAddress|0xf1000000
+  # Frame buffer: A54 5G panel is 1080x2340. S-Boot scans out the splash
+  # from a buffer the DPU fetches without IOMMU translation, so the fb
+  # must live inside one of the DPU identity-mapped windows of the
+  # s5e8835 DTS decon node: 0xFA200000 (20 MB) or 0xFB600000 (40 MB).
+  # 0xFA200000 is the primary candidate (the 20 MB window fits a
+  # 1080x2340 ARGB buffer with S-Boot double buffering). The 9820/990
+  # ports' 0xF1000000 is NOT backed by any s5e8835 reservation and
+  # writing there reset the phone. Still unverified on hardware: the
+  # PrePi DTB capture/bracket prints will pin the real address.
+  gSamsungTokenSpaceGuid.PcdMipiFrameBufferAddress|0xfa200000
+
+  # SFR write that must precede any CPU write to the splash fb (see
+  # exynos1380.dec for the reasoning and sibling-SoC evidence).
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress|0x14940070
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue|0x1281
+
+  # Bring-up beacons and captures (see exynos1380.dec).
+  gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint|TRUE
+  gexynos1380PkgTokenSpaceGuid.PcdDumpFdtOnUart|FALSE
 
   gArmPlatformTokenSpaceGuid.PcdCoreCount|8
   gArmPlatformTokenSpaceGuid.PcdClusterCount|2

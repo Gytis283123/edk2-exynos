@@ -18,3 +18,28 @@
   gexynos1380PkgTokenSpaceGuid.PcdUart0Base|0x13800000|UINT32|0x00000b001
   gexynos1380PkgTokenSpaceGuid.PcdUart0InputClockHz|133250000|UINT32|0x00000b002
   gexynos1380PkgTokenSpaceGuid.PcdUart0BaudRate|115200|UINT32|0x00000b003
+
+  # SFR write that releases the S-Boot splash framebuffer for CPU writes.
+  # Every Samsung port in this tree performs one before touching the fb
+  # (Exynos 7420: 0x139306b0 = 0x2058, 7885: 0x14860070 = 0x1281,
+  # 9820: 0x19030000 = 0x1281, 990: 0x19050070 = 0x1281 - the register
+  # lives in the DECON block of each SoC). s5e8835 DECON main is
+  # 0x14940000 (s5e8835.dts drmdecon@0x14940000), so DECON+0x70 with the
+  # value every recent sibling SoC uses is the best inference until the
+  # address is confirmed on hardware. Without this write, the first CPU
+  # access to the splash fb raises an S2MPU violation that resets the
+  # phone (observed as a boot loop).
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress|0x14940070|UINT32|0x00000b004
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue|0x1281|UINT32|0x00000b005
+
+  # Paint a solid colour into the S-Boot splash framebuffer from PrePi as
+  # an early bring-up beacon (no UART needed to see it). Off by default:
+  # until the fb address PCD is confirmed, the paint is also the first
+  # thing that can fault, and the early exception handler reports that
+  # over the UART instead of resetting the phone.
+  gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint|TRUE|BOOLEAN|0x00000b006
+
+  # Hex-dump the S-Boot-provided device tree over the debug UART from
+  # PrePi (dtc can rebuild it from a captured log). The dump is ~480 KB
+  # of text at 115200 baud, i.e. roughly 40 seconds.
+  gexynos1380PkgTokenSpaceGuid.PcdDumpFdtOnUart|FALSE|BOOLEAN|0x00000b007

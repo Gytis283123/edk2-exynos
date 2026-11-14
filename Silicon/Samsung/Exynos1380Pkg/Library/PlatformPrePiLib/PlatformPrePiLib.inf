@@ -18,6 +18,7 @@
 
 [Sources]
   PlatformUtils.c
+  EarlyVectors.S
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -26,6 +27,7 @@
   ArmPkg/ArmPkg.dec
   Silicon/Samsung/ExynosPkg/ExynosPkg.dec
   Silicon/Samsung/Exynos1380Pkg/exynos1380.dec
+  SimpleInit.dec
 
 [LibraryClasses]
   ArmLib
@@ -60,3 +62,9 @@
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferWidth
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferHeight
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferPixelBpp
+  gSamsungTokenSpaceGuid.PcdFdBaseAddress
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue
+  gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint
+  gexynos1380PkgTokenSpaceGuid.PcdDumpFdtOnUart
+  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore

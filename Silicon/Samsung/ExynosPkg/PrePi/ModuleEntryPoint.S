@@ -77,18 +77,33 @@ _FillVectors:
   cmp     x2, #0x800
   bne     _FillVectors
 
-  /* Get current EL in x0 */
+  /* Route every exception to the table just filled. CurrentEL encodes
+     the exception level in bits [3:2]: 0x4 = EL1, 0x8 = EL2, 0xC = EL3.
+     The old code overwrote the table pointer with the CurrentEL value
+     and then wrote that value (0x4) into VBAR_EL1, so at EL2 - where
+     Samsung S-Boot hands off - VBAR was never programmed at all and
+     exceptions jumped into whatever vector table the bootloader left
+     behind. Point the current exception level's VBAR at the table. */
+  mov x5, x0
   mrs x0, CurrentEl
 
-  /* Check if we are in EL1 */
-  cmp x0, #0x4
-  b.eq _SetupEl1VBar
+  cmp x0, #0xC
+  b.eq _SetupEl3VBar
 
-  cmp x0, #0x5
-  b.eq _SetupEl1VBar
-  
-_SetupEl1VBar:
-  msr vbar_el1, x0        
+  cmp x0, #0x8
+  b.eq _SetupEl2VBar
+
+  /* EL1 */
+  msr vbar_el1, x5
+  b _DonNotTrap_VFP_SIMD
+
+_SetupEl3VBar:
+  msr vbar_el3, x5
+  b _DonNotTrap_VFP_SIMD
+
+_SetupEl2VBar:
+  msr vbar_el2, x5
+
     
 _DonNotTrap_VFP_SIMD:
   mrs x0, CPACR_EL1

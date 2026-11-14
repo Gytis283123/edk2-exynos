@@ -119,7 +119,9 @@ READ_LOCK_STATUS   = TRUE
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
-  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+  # GraphicsConsoleDxe: gated out while the framebuffer address is
+  # unverified - it blits into the fb as soon as anything draws.
+  # INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
   INF MdeModulePkg/Universal/Console/TerminalDxe/TerminalDxe.inf
 
   INF ArmPkg/Drivers/ArmGic/ArmGicDxe.inf
@@ -130,7 +132,13 @@ READ_LOCK_STATUS   = TRUE
 # BSP drivers
 !include Platform/Samsung/exynos1380/dxe.fdf.inc
 
-  INF Silicon/Samsung/ExynosPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+  # SimpleFbDxe: gated out while the framebuffer address is unverified.
+  # Its screen-clear ZeroMem would write the whole fb at boot; a wrong
+  # fb PCD faults the DXE core (S2MPU/TEE-protected region on the A54 -
+  # this produced the observed boot loop). Re-enable together with
+  # GraphicsConsoleDxe/LogoDxe/SimpleInit once PcdMipiFrameBufferAddress
+  # is confirmed (PrePi DTB capture / UART bracket prints).
+  # INF Silicon/Samsung/ExynosPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
 
   INF Silicon/Samsung/ExynosPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF Silicon/Samsung/ExynosPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
@@ -197,7 +205,9 @@ READ_LOCK_STATUS   = TRUE
   INF MdeModulePkg/Universal/DriverHealthManagerDxe/DriverHealthManagerDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
-  INF Platform/RenegadePkg/Drivers/LogoDxe/LogoDxe.inf
+  # LogoDxe draws the Renegade logo through the GOP - gated out with the
+  # rest of the display stack while the fb address is unverified.
+  # INF Platform/RenegadePkg/Drivers/LogoDxe/LogoDxe.inf
 
   #
   # Windows kernel patcher
@@ -205,11 +215,13 @@ READ_LOCK_STATUS   = TRUE
   INF Platform/RenegadePkg/Drivers/KernelErrataPatcher/KernelErrataPatcher.inf
 
   #
-  # Simple Init GUI
+  # Simple Init GUI - gated out while the framebuffer address is
+  # unverified (the GUI blits the fb constantly, and SimpleInit's boot
+  # path needs a storage driver that this port does not have yet).
   #
-  INF src/main/SimpleInitMain.inf
+  # INF src/main/SimpleInitMain.inf
 
-  INF src/kernelfdt/KernelFdtDxe.inf
+  # INF src/kernelfdt/KernelFdtDxe.inf
 
 !if $(AB_SLOTS_SUPPORT) == TRUE
   INF GPLDrivers/Drivers/BootSlotDxe/BootSlotDxe.inf

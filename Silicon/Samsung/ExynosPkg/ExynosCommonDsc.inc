@@ -368,7 +368,14 @@
   # PrePI
   Silicon/Samsung/ExynosPkg/PrePi/PrePi.inf {
     <LibraryClasses>
+    !if $(SOC_PLATFORM) != exynos1380
+      # Debug output on the S-Boot framebuffer (on-screen boot log).
+      # exynos1380 (a54x) keeps the UART SerialPortLib for every module:
+      # its framebuffer address is unverified and an early fb write
+      # through this library would fault on a protected region before
+      # any serial output exists.
       SerialPortLib|Silicon/Samsung/ExynosPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.inf
+    !endif
   }
 
   # DXE
@@ -392,7 +399,12 @@
     !if $(NO_EXCEPTION_DISPLAY) == TRUE
       SerialPortLib|Common/edk2/MdePkg/Library/BaseSerialPortLibNull/BaseSerialPortLibNull.inf
     !else
+    !if $(SOC_PLATFORM) != exynos1380
+      # Exception display on the S-Boot framebuffer. exynos1380 (a54x)
+      # has no verified framebuffer yet: route exception output to the
+      # UART SerialPortLib instead (inherited from the global scope).
       SerialPortLib|Silicon/Samsung/ExynosPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.inf
+    !endif
     !endif
   }
   ArmPkg/Drivers/TimerDxe/TimerDxe.inf

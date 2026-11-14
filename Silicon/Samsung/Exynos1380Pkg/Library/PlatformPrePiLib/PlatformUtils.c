@@ -7,6 +7,21 @@
 
   Exynos 1380 (S5E8835) early platform initialisation.
 
+  Bring-up sequencing rules for this port (learned from the boot loop
+  observed after the first protected fb write):
+
+  1.  The early exception handler is armed BEFORE any device access.
+      Every later fault is reported on the UART and halts the phone
+      instead of escalating to the monitor and rebooting it.
+  2.  All framebuffer access is bracketed with UART prints and preceded
+      by the fb-unlock SFR write. The splash buffer is owned by the
+      DPU/S2MPU until released; writing it without unlocking reset the
+      phone (this exact mechanism produced the first boot loops).
+  3.  No debug library writes to the framebuffer in this build: PrePi
+      and CpuDxe use the UART SerialPortLib (see ExynosCommonDsc.inc),
+      so a wrong framebuffer PCD can never garble memory behind our
+      back through a debug console.
+
 **/
 
 #include <Library/PcdLib.h>
@@ -24,27 +39,157 @@
 
 #include "PlatformUtils.h"
 
+//
+// S-Boot handoff scratch area, filled by the payload entry stubs:
+//   +0x00 : FDT pointer passed in x0 by ABL ("oh my fdt",
+//           PcdDeviceTreeStore - same slot SimpleInit/KernelFdtDxe read)
+//   +0x08 : payload copy source (address of BootShim's _Payload inside
+//           the loaded boot image = S-Boot's kernel load address plus
+//           the stub size) - recorded by tools/BootShim/BootShim.S
+//
+#define FDT_SLOT(DeviceTreeStore)   ((UINT64 *)(UINTN)(DeviceTreeStore))
+#define BOOTSHIM_SLOT(DeviceTreeStore) ((UINT64 *)(UINTN)((DeviceTreeStore) + 8))
 
-VOID InitializeSharedUartBuffers(VOID)
+#define FDT_MAGIC_BETREE  0xD00DFEEDu
+
+// Early exception handler: armed by EarlyExceptionsInstall() before
+// anything else in this file can fault. Prints the fault context on the
+// debug UART and halts (never returns).
+VOID
+EarlyExceptionHandler (
+  IN UINT64  Elr,
+  IN UINT64  Esr,
+  IN UINT64  Far,
+  IN UINT64  Spsr
+  )
 {
-  INTN* pFbConPosition = (INTN*)(FixedPcdGet32(PcdMipiFrameBufferAddress) + (FixedPcdGet32(PcdMipiFrameBufferWidth) *
-                                                                              FixedPcdGet32(PcdMipiFrameBufferHeight) *
-                                                                              FixedPcdGet32(PcdMipiFrameBufferPixelBpp) / 8));
+  CHAR8  Line[192];
+  UINTN  Spin;
 
-  *(pFbConPosition + 0) = 0;
-  *(pFbConPosition + 1) = 0;
+  AsciiSPrint (
+    Line, sizeof (Line),
+    "\n\n!!! EARLY EXCEPTION (PrePi, MMU off) !!!\r\n"
+    "  ELR=0x%016lx  ESR=0x%016lx\r\n"
+    "  FAR=0x%016lx  SPSR=0x%016lx\r\n",
+    Elr, Esr, Far, Spsr);
+  SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+
+  AsciiSPrint (
+    Line, sizeof (Line),
+    "Halting here instead of resetting. ESR EC/ISS identifies the "
+    "faulting access (0x96000000-family = data abort from a lower EL).\r\n");
+  SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+
+  // Keep the console warm with a periodic marker so a capture session
+  // shows the phone reached the handler even if it attached late.
+  for (Spin = 0; ; Spin++) {
+    if ((Spin & 0x3FFFFFF) == 0) {
+      SerialPortWrite ((UINT8 *)"!\r\n", 3);
+    }
+  }
 }
 
 VOID UartInit(VOID)
 {
   SerialPortInitialize();
 
-  InitializeSharedUartBuffers();
-
-  DEBUG((EFI_D_INFO, "\nRenegade Project edk2-exynos (AArch64)\n"));
+  DEBUG((EFI_D_INFO, "\nRenegade Project edk2-exynos (AArch64) - a54x\n"));
   DEBUG(
       (EFI_D_INFO, "Firmware version %s built %a %a\n\n",
        (CHAR16 *)PcdGetPtr(PcdFirmwareVersionString), __TIME__, __DATE__));
+}
+
+// Report the handoff state S-Boot left for us: the live FDT pointer and
+// the payload copy source. Both come from the entry stubs (see the
+// scratch area layout above).
+STATIC
+VOID ReportHandoffState(VOID)
+{
+  UINTN  Store = (UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
+  UINT64 FdtPointer;
+  UINT64 CopySource;
+  UINT32 FdtMagic;
+  UINT32 FdtTotalSize;
+
+  if (Store == 0) {
+    DEBUG((EFI_D_ERROR, "PrePi: PcdDeviceTreeStore is 0 - entry stub "
+        "scratch area unknown, cannot report handoff state\n"));
+    return;
+  }
+
+  FdtPointer = *FDT_SLOT(Store);
+  CopySource = *BOOTSHIM_SLOT(Store);
+
+  DEBUG((EFI_D_INFO,
+      "PrePi: payload copy source 0x%016lx (S-Boot kernel load address "
+      "+ BootShim size) - UEFI FD goes to 0x%016lx\r\n",
+      CopySource, (UINT64)FixedPcdGet32 (PcdFdBaseAddress)));
+
+  if (FdtPointer == 0) {
+    DEBUG((EFI_D_ERROR, "PrePi: ABL did not pass an FDT pointer "
+        "(scratch slot empty)\n"));
+    return;
+  }
+
+  // AArch64 FDT header: magic and totalsize are big-endian fields.
+  FdtMagic     = SwapBytes32 (*(volatile UINT32 *)(UINTN)FdtPointer);
+  FdtTotalSize = SwapBytes32 (*(volatile UINT32 *)((UINTN)FdtPointer + 4));
+
+  if (FdtMagic != FDT_MAGIC_BETREE) {
+    DEBUG((EFI_D_ERROR,
+        "PrePi: value at FDT slot 0x%016lx is not an FDT (magic 0x%08x) "
+        "- S-Boot passed the device tree elsewhere\n",
+        FdtPointer, FdtMagic));
+    return;
+  }
+
+  DEBUG((EFI_D_INFO,
+      "PrePi: S-Boot FDT at 0x%016lx, totalsize 0x%08x\r\n",
+      FdtPointer, FdtTotalSize));
+
+  if (FixedPcdGetBool (PcdDumpFdtOnUart)) {
+    DEBUG((EFI_D_INFO,
+        "PrePi: dumping the S-Boot FDT as hex - capture with a terminal, "
+        "strip the log lines, and feed every \"xxxx: yyyy..\" line to a "
+        "hex-to-bin converter, then dtc -I dtb -O dts\r\n"));
+
+    UartHexDump ((UINT8 *)(UINTN)FdtPointer, FdtTotalSize);
+
+    DEBUG((EFI_D_INFO, "PrePi: FDT dump complete (%d bytes)\r\n",
+        FdtTotalSize));
+  }
+}
+
+// Hex dump helper used by the FDT capture. One line per 16 bytes:
+// "00fa2000: 00 01 02 .. ascii" - bounded, plain SerialPortWrite so it
+// works with the MMU off and no console stack.
+VOID
+UartHexDump (
+  IN UINT8  *Buffer,
+  IN UINTN   Length
+  )
+{
+  CHAR8   Line[80];
+  UINTN   Offset;
+  UINTN   Column;
+
+  for (Offset = 0; Offset < Length; Offset += 16) {
+    UINTN Count = MIN (Length - Offset, 16);
+
+    AsciiSPrint (Line, sizeof (Line), "%08x:", (UINT32)Offset);
+
+    for (Column = 0; Column < Count; Column++) {
+      AsciiSPrint (
+        Line + AsciiStrLen (Line),
+        sizeof (Line) - AsciiStrLen (Line),
+        " %02x", Buffer[Offset + Column]);
+    }
+
+    AsciiStrCpyS (Line + AsciiStrLen (Line),
+        sizeof (Line) - AsciiStrLen (Line), "\r\n");
+
+    SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+  }
 }
 
 VOID PlatformInitialize(VOID)
@@ -52,34 +197,71 @@ VOID PlatformInitialize(VOID)
   ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayDesc;
   EFI_STATUS Status;
 
-  // Bring up the UART debug console first so PrePi progress is visible
-  // on a serial cable (or on S-Boot's own UART session if it opened one).
+  // 1. Arm the early exception handler FIRST. From here on, any fault
+  //    is reported on the UART and halts instead of resetting the phone.
+  EarlyExceptionsInstall();
+
+  // 2. UART debug console (S-Boot continuation: pads only, bounded
+  //    polls). No framebuffer debug console is linked in this port, so
+  //    the very first fb access below is ours and bracketed.
   UartInit();
 
-  // Early bring-up beacon: paint the S-Boot cont-splash framebuffer a
-  // solid colour before anything else can fail. This runs with the MMU
-  // off, so a raw physical write is used and no cache maintenance is
-  // needed. The colour is the progress marker on a phone with no
-  // verified display driver yet:
-  //   RED    = BootShim + FD relocation + first C code all worked
-  //   GREEN  = UART init path also survived
-  // If the splash stays frozen instead, the payload died earlier (or the
-  // fb PCD is wrong) and only the UART can say which.
-  {
-    volatile UINT32 *Fb = (volatile UINT32 *)(UINTN)FixedPcdGet32(PcdMipiFrameBufferAddress);
-    UINT32 Pixels = FixedPcdGet32(PcdMipiFrameBufferWidth) *
-                    FixedPcdGet32(PcdMipiFrameBufferHeight);
-    // 0x00FF0000 = RGB888 red
-    while (Pixels--) {
-      *Fb++ = 0x00FF0000;
+  DEBUG((EFI_D_INFO, "PrePi: early exceptions armed, UART alive\n"));
+
+  // 3. Report the handoff state (S-Boot FDT pointer + payload copy
+  //    source). With PcdDumpFdtOnUart the whole FDT follows as hex.
+  ReportHandoffState();
+
+  // 4. Framebuffer beacon, fully bracketed. The S-Boot splash buffer is
+  //    DPU/S2MPU-owned until released, so first unlock it (every
+  //    Samsung port in this tree performs this SFR write; see
+  //    exynos1380.dec), then paint.
+  //
+  //    RED = BootShim + FD relocation + PrePi C code + fb unlock all
+  //          survived and the fb PCD is writable; the address itself is
+  //          only proven correct if the red screen appears - a wrong
+  //          address faults and the exception handler reports it on the
+  //          UART while the phone stays at the splash (no boot loop).
+  if (FixedPcdGetBool (PcdEnableFbPaint)) {
+    DEBUG((EFI_D_INFO,
+        "PrePi: fb unlock SFR 0x%08x <- 0x%08x\r\n",
+        FixedPcdGet32 (PcdFbUnlockAddress),
+        FixedPcdGet32 (PcdFbUnlockValue)));
+    MmioWrite32 (
+      FixedPcdGet32 (PcdFbUnlockAddress),
+      FixedPcdGet32 (PcdFbUnlockValue));
+
+    DEBUG((EFI_D_INFO,
+        "PrePi: painting fb 0x%08x (%dx%d, %d Bpp) red\n",
+        FixedPcdGet32 (PcdMipiFrameBufferAddress),
+        FixedPcdGet32 (PcdMipiFrameBufferWidth),
+        FixedPcdGet32 (PcdMipiFrameBufferHeight),
+        FixedPcdGet32 (PcdMipiFrameBufferPixelBpp)));
+
+    {
+      volatile UINT32 *Fb =
+        (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
+      UINT32 Pixels = FixedPcdGet32 (PcdMipiFrameBufferWidth) *
+                      FixedPcdGet32 (PcdMipiFrameBufferHeight);
+      // 0x00FF0000 = RGB888 red
+      while (Pixels--) {
+        *Fb++ = 0x00FF0000;
+      }
     }
+
+    DEBUG((EFI_D_INFO, "PrePi: fb paint done\n"));
+  } else {
+    DEBUG((EFI_D_INFO,
+        "PrePi: PcdEnableFbPaint=FALSE - no framebuffer access this "
+        "boot\n"));
   }
 
   // Sanity-check the display region against the configured framebuffer.
-  // The memory map carves a 32 MB "Display Reserved" region at 0xF1000000;
-  // the fb PCD must point inside it, otherwise SimpleFbDxe would clear
-  // memory that belongs to someone else (this exact hazard exists in the
-  // base ports, whose 8 MB region is smaller than a 1080p+ framebuffer).
+  // The memory map carves a 32 MB "Display Reserved" region over the
+  // DPU identity-mapped windows; the fb PCD must point inside it,
+  // otherwise SimpleFbDxe would clear memory that belongs to someone
+  // else (this exact hazard exists in the base ports, whose 8 MB region
+  // is smaller than a 1080p+ framebuffer).
   Status = LocateMemoryMapAreaByAddress (
              (EFI_PHYSICAL_ADDRESS)FixedPcdGet32 (PcdMipiFrameBufferAddress),
              &DisplayDesc);
@@ -106,10 +288,10 @@ VOID PlatformInitialize(VOID)
   }
 
   // NOTE: The Exynos 1380 boots with S-Boot still owning the clock and
-  // power controllers. The frame buffer address is an S-Boot cont-splash
-  // assumption (see PlatformMemoryMapLib.c) that must be confirmed with a
-  // DEBUG build and a serial cable before trusting what is drawn.
+  // power controllers. The frame buffer address comes from the DPU
+  // identity-mapped windows of the s5e8835 DTS and must be confirmed on
+  // hardware before trusting what is drawn.
 
-  // TODO(a54x): enable MIPI DSI + simple framebuffer once the S-Boot
-  // display continuation has been characterised on hardware.
+  // TODO(a54x): re-enable MIPI DSI + simple framebuffer once the
+  // S-Boot display continuation has been characterised on hardware.
 }
