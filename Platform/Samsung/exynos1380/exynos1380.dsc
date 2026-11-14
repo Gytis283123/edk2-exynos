@@ -62,9 +62,15 @@
   # PrePi DTB capture/bracket prints will pin the real address.
   gSamsungTokenSpaceGuid.PcdMipiFrameBufferAddress|0xfa200000
 
-  # SFR write that must precede any CPU write to the splash fb (see
-  # exynos1380.dec for the reasoning and sibling-SoC evidence).
-  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress|0x14940070
+  # SFR write that must precede any CPU write to the splash fb. DISABLED
+  # (0 = skipped) for the writability probe: the DECON+0x70 <- 0x1281
+  # guess from the 990/7885 pattern is itself a fault suspect, and a
+  # frozen splash must tell the two hypotheses apart. First flash result:
+  # frozen splash, no red at all. This build paints without any unlock;
+  # if the splash buffer is CPU-write-protected, the real unlock (likely
+  # a monitor HVC on this S2MPU generation, not a raw SFR) must come
+  # from S-Boot's own code.
+  gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress|0x0
   gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue|0x1281
 
   # Bring-up beacons and captures (see exynos1380.dec).

@@ -215,21 +215,33 @@ VOID PlatformInitialize(VOID)
   // 4. Framebuffer beacon, fully bracketed. The S-Boot splash buffer is
   //    DPU/S2MPU-owned until released, so first unlock it (every
   //    Samsung port in this tree performs this SFR write; see
-  //    exynos1380.dec), then paint.
+  //    Paint in two visible phases, without any unlock write first
+  //    (PcdFbUnlockAddress=0 this build): the very first S-Boot-adjacent
+  //    guess at an unlock SFR was itself a fault suspect, and a frozen
+  //    splash with NO red is ambiguous between "unlock SFR write faulted"
+  //    and "first fb write faulted". Removing the unlock from the path
+  //    makes the screen answer one question per flash:
   //
-  //    RED = BootShim + FD relocation + PrePi C code + fb unlock all
-  //          survived and the fb PCD is writable; the address itself is
-  //          only proven correct if the red screen appears - a wrong
-  //          address faults and the exception handler reports it on the
-  //          UART while the phone stays at the splash (no boot loop).
+  //    red band, then full red  -> CPU writes to the splash buffer work
+  //                                as handed off; no unlock needed at all
+  //    frozen splash, no red    -> the first fb write faulted: the splash
+  //                                buffer is CPU-write-protected and the
+  //                                real unlock (likely a monitor HVC on
+  //                                this S2MPU generation) must come from
+  //                                S-Boot's own code
   if (FixedPcdGetBool (PcdEnableFbPaint)) {
-    DEBUG((EFI_D_INFO,
-        "PrePi: fb unlock SFR 0x%08x <- 0x%08x\r\n",
+    if (FixedPcdGet32 (PcdFbUnlockAddress) != 0) {
+      DEBUG((EFI_D_INFO,
+          "PrePi: fb unlock SFR 0x%08x <- 0x%08x\r\n",
+          FixedPcdGet32 (PcdFbUnlockAddress),
+          FixedPcdGet32 (PcdFbUnlockValue)));
+      MmioWrite32 (
         FixedPcdGet32 (PcdFbUnlockAddress),
-        FixedPcdGet32 (PcdFbUnlockValue)));
-    MmioWrite32 (
-      FixedPcdGet32 (PcdFbUnlockAddress),
-      FixedPcdGet32 (PcdFbUnlockValue));
+        FixedPcdGet32 (PcdFbUnlockValue));
+    } else {
+      DEBUG((EFI_D_INFO, "PrePi: fb unlock SKIPPED (PcdFbUnlockAddress=0)"
+          " - testing raw fb writability\r\n"));
+    }
 
     DEBUG((EFI_D_INFO,
         "PrePi: painting fb 0x%08x (%dx%d, %d Bpp) red\n",
@@ -241,15 +253,31 @@ VOID PlatformInitialize(VOID)
     {
       volatile UINT32 *Fb =
         (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
-      UINT32 Pixels = FixedPcdGet32 (PcdMipiFrameBufferWidth) *
-                      FixedPcdGet32 (PcdMipiFrameBufferHeight);
-      // 0x00FF0000 = RGB888 red
-      while (Pixels--) {
-        *Fb++ = 0x00FF0000;
-      }
-    }
+      UINT32 Width  = FixedPcdGet32 (PcdMipiFrameBufferWidth);
+      UINT32 Height = FixedPcdGet32 (PcdMipiFrameBufferHeight);
+      UINT32 Row;
 
-    DEBUG((EFI_D_INFO, "PrePi: fb paint done\n"));
+      // Phase A: top 64 rows in red - a visible marker that CPU writes
+      // to the splash buffer work at all. A red band plus a hang means
+      // the fb is writable and something later faults; a plain frozen
+      // splash means the very first write faulted.
+      for (Row = 0; Row < 64 && Row < Height; Row++) {
+        UINT32 Col;
+        for (Col = 0; Col < Width; Col++) {
+          Fb[Row * Width + Col] = 0x00FF0000;   // RGB888 red
+        }
+      }
+      DEBUG((EFI_D_INFO, "PrePi: fb phase A (top band) painted\n"));
+
+      // Phase B: the rest of the framebuffer.
+      for (Row = 64; Row < Height; Row++) {
+        UINT32 Col;
+        for (Col = 0; Col < Width; Col++) {
+          Fb[Row * Width + Col] = 0x00FF0000;   // RGB888 red
+        }
+      }
+      DEBUG((EFI_D_INFO, "PrePi: fb paint done\n"));
+    }
   } else {
     DEBUG((EFI_D_INFO,
         "PrePi: PcdEnableFbPaint=FALSE - no framebuffer access this "
