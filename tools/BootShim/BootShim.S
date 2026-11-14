@@ -1,6 +1,20 @@
-/* Early framebuffer beacon (see _Start below). Defaults target the
-   Galaxy A54 (Exynos 1380): fb 0xFA200000, 1080x2340. FB_PIXELS=0
-   disables the beacon. Overridable from the Makefile. */
+/* BootShim — payload-side loader for the PE-wrapped Samsung GKI boot image.
+ *
+ * Samsung's LK bootloader is a PE loader: it loads the boot.img "kernel"
+ * section per the PE32+ headers and jumps to AddressOfEntryPoint. The
+ * PE wrapper (tools/make-pe-wrap.py) places this stub at the entry RVA
+ * with the UEFI FD immediately after it, so:
+ *
+ *   _Head    = entry  (LR garbage, x0 = FDT ptr from ABL)
+ *   _Payload = start of the FD, right after the stub
+ *
+ * The stub is position-independent: it paints the splash framebuffer
+ * (earliest possible beacon), copies the FD to UEFI_BASE, records the
+ * load address at DRAM base+8 and jumps into the FD.
+ *
+ * Beacon defaults target the Galaxy A54 (fb 0xFA200000, 1080x2340);
+ * override FB_BASE / FB_PIXELS from the Makefile, FB_PIXELS=0 disables.
+ */
 #ifndef FB_BASE
 #define FB_BASE 0xFA200000
 #endif
@@ -8,67 +22,20 @@
 #define FB_PIXELS 0x268FE0
 #endif
 
+.text
+.align 3
+
+
 _Head:
-	/* Set _Entry address */
+	/* x1 = address of the FD (immediately after this stub) */
 	adr	x1, _Payload
 
 	/* Jump to the real code */
 	b	_Start
 
-	/* Fake Linux kernel header */
-
-_StackBase0: //has to be 0 on some devices
-	/* Text Offset */
-	.quad 0
-
-_StackSize0:
-	/* Image Size */
-	.quad 0
-
-	/* Flags */
-	.quad 0
-
-	/* Reserved */
-	.quad 0
-
-	/* Reserved */
-	.quad 0
-
-	/* Reserved */
-	.quad 0
-
-	/* ARM64 Magic */
-	.ascii "ARM\x64"
-
-	/* Reserved */
-	.long 0
-
-	.ascii "EDK2-MSM"
-
-_StackBase:
-	/* Text Offset */
-	.quad UEFI_BASE
-
-_StackSize:
-	/* Image Size */
-	.quad UEFI_SIZE
-
 _Start:
-	/* Earliest-possible beacon: paint the S-Boot splash framebuffer
-	   white BEFORE the FD is relocated or anything else runs. This is
-	   the first instruction sequence of the whole payload after the
-	   bootloader jump, so the screen alone answers three questions:
-
-	     splash unchanged -> S-Boot never jumped, or the fb write is
-	                         blocked this early
-	     white screen     -> the jump happened, this stub runs and the
-	                         splash buffer is CPU-writable
-
-	   White (0x00FFFFFF) renders identically in RGB and BGR. The
-	   defaults target the Galaxy A54 (Exynos 1380): fb at 0xFA200000,
-	   1080x2340 pixels. Override FB_BASE / FB_PIXELS on the make
-	   command line for other devices; FB_PIXELS=0 disables the
-	   beacon entirely. */
+	/* Earliest-possible beacon: white over the S-Boot splash.
+	   splash unchanged -> never jumped / fb locked; white -> alive. */
 #if FB_PIXELS != 0
 	ldr	x9, beacon_base
 	mov	w10, #0xffff
@@ -81,46 +48,41 @@ _Start:
 #endif
 
 	mov	x4, x1
-	ldr	x5, _StackBase
+	ldr	x5, uefi_base
 	cmp	x4, x5
 	beq	_Entry
-	ldr	x6,	_StackSize
+	ldr	x6, uefi_size
 
 _CopyLoop:
 	ldp	x2, x3, [x4], #16
 	stp	x2, x3, [x5], #16
 	subs	x6, x6, #16
 	b.ne	_CopyLoop
-	ldr	x5, _StackBase
 
 _Entry:
-	/* Record where S-Boot loaded this payload into DRAM base + 8,
-	   right next to the FDT pointer that the EDK2 entry stub stores
-	   at DRAM base + 0 ("oh my fdt"). x1 still holds the address of
-	   _Payload inside the loaded image, i.e. load address + the size
-	   of this stub. Purely informational: PrePi prints both values on
-	   the debug UART so the bootloader's kernel load address and any
-	   overlap with UEFI_BASE can be diagnosed from one boot log.
-	   DRAM base + 8 is free memory on every supported SoC. */
+	/* Record the payload copy source at DRAM base+8, next to the FDT
+	   pointer the EDK2 entry stub stores at DRAM base+0 ("oh my fdt").
+	   x1 = FD source address = S-Boot's load address + stub size. */
 	mov	x7, #0x80000000
 	str	x1, [x7, #8]
 
+	ldr	x5, uefi_base
 	br	x5
 
 _Dead:
-	/* We should never get here */
 	b	_Dead
 
-#if FB_PIXELS != 0
 .align	3
+uefi_base:
+	.quad	UEFI_BASE
+uefi_size:
+	.quad	UEFI_SIZE
+#if FB_PIXELS != 0
 beacon_base:
 	.quad	FB_BASE
 beacon_pixels:
 	.long	FB_PIXELS
 #endif
 
-.text
-.align 4
-
+/* _Payload marks the first byte AFTER this stub - the FD starts there. */
 _Payload:
-	/* Your code will get ran right after this binary */
