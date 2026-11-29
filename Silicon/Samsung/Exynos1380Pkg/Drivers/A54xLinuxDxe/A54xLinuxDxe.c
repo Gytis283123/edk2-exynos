@@ -483,19 +483,46 @@ A54xLinuxStart (
 
   gBS->CloseEvent (Event);
 
+  // v13.17 DIAGNOSTIC (branch linux-payload only): do NOTHING at EndOfDxe.
+  //
+  // v13.14 booted to a shell with this driver left out of the FDF. v13.15
+  // put it back (together with the payload and the carved map) and the
+  // panel stopped showing any PrePi stage colour. v13.16 fixed the PrePi
+  // pool and changed nothing on screen, so the pool was not the whole
+  // story. In v13.15/v13.16 the driver is the only thing that *acts* after
+  // DxeCore, and its first act is a full-screen Blt plus a 25 s hold -
+  // which cannot leave a striped panel. This build keeps every other
+  // v13.16 ingredient (17-row map, pool at 0x821D0000, embedded kernel and
+  // DTB, LNX1 mode word, ESP, FDF entry) and turns only this routine into
+  // a print. One flash therefore says which half is broken:
+  //
+  //   shell / console text  -> DXE ran, the map, the pool and the payload
+  //                            are fine, and the EndOfDxe work below is
+  //                            what stops the boot. Re-enable it one step
+  //                            at a time in v13.18, starting after the
+  //                            25 s hold.
+  //   same stripes          -> the driver is innocent; the regression is
+  //                            in the map / pool / payload half and the
+  //                            next build puts the v13.14 map back.
+  Print (
+         L"A54xLinuxDxe v13.17: DISABLED diagnostic build - returning, "
+         L"shell should follow\r\n"
+         );
+  return;
+
   // v13.12: the mode word decides who owns the panel. Reading it is a plain
   // load from the image's own zero padding - no storage, no protocol, and
   // nothing to undo if the header is missing.
   EspMode = *(volatile UINT32 *)(UINTN)(ESP_HEADER_BASE + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.16: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.17: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.16: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.17: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -507,7 +534,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.16 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.17 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -531,7 +558,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.16 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.17 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
