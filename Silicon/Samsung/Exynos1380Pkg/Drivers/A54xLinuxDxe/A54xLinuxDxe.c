@@ -81,14 +81,17 @@
      below may go nowhere. Each step therefore paints the whole panel with a
      colour that survives whether or not a single character was rendered:
 
-       black   callback entered, console and GOP reported
-       blue    display works, five bars drawn
-       purple  the sboot DTB at 0x82268000 has the FDT magic
-       cyan    Tiano header parsed: KernelSize / ScratchSize are known
-       pink    the unpack buffer and the scratch pool were allocated
-       green   the kernel unpacked: MZ, "ARMd" and a sane image_size
-       yellow  the FDT table is installed and LoadImage returned
-       red     StartImage returned - the kernel did not keep the machine
+       black     callback entered, console and GOP reported
+       blue      display works, five bars drawn
+       purple    the DTB at base + 0x2110000 has the FDT magic
+       cyan      Tiano header parsed: KernelSize / ScratchSize are known
+       pink      the unpack buffer and the scratch pool were allocated
+       green     the kernel unpacked: MZ, "ARMd" and a sane image_size
+       navy      (v13.28) the FDT table is installed, LoadImage is next
+       yellow    LoadImage returned, StartImage is next
+       red       StartImage returned - the kernel did not keep the machine
+       magenta   (v13.28) no A54XESP! signature anywhere in DRAM
+       dark red  (v13.28) LoadImage refused the unpacked image
 
      A stall names itself: the colour on the panel is the last step that
      succeeded, and the step after it is the one to look at.
@@ -135,6 +138,17 @@
   same signature, so the FAT volume follows the image too. After the green
   field the derived addresses are painted for six seconds, so a hang at
   StartImage still leaves them in the photo.
+
+  v13.28 splits the two ends that v13.27 left joined. On the panel, navy is
+  now painted between the readout and LoadImage, yellow moved behind
+  LoadImage, and LoadImage's refusal and a failed scan get colours of their
+  own - so "stuck on the lines" becomes "stuck in the FDT install" or "stuck
+  in LoadImage" without a single character of text being legible. In
+  A54xEspDxe the volume is no longer published at all in linux mode: nothing
+  mounts it, and at a moved base its tail covers the live UEFI stack that
+  DiskIo/PartitionDxe/Fat would then bind to. That is also why a v13.27
+  boot could sit on the seven lines with no shell: the driver had returned,
+  and BDS was left with a block device straddling the stack.
 
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -834,11 +848,20 @@ A54xLinuxStart (
   // not against the base this build expected.
   //
   Found = FindEspHeader ();
-  if (Found != 0) {
-    mEspBase = Found;
-  } else {
-    mEspBase = ESP_HEADER_BASE;
+  if (Found == 0) {
+    //
+    // v13.28: no signature anywhere in DRAM. Unpacking from the compiled base
+    // would read whatever happens to live there and end in a silent "no MZ"
+    // return, which looks the same as a build that never ran. Stop, and say so
+    // in the only channel that reaches the panel.
+    //
+    Print (L"A54xLinuxDxe v13.28: MAGENTA - no A54XESP! in DRAM\r\n");
+    PaintScreen (0xFF, 0x00, 0xFF);
+    HoldFor (15);
+    return;
   }
+
+  mEspBase = Found;
 
   mKernelBase = mEspBase - ESP_RVA + KERNEL_RVA;
   mDtbBase    = mEspBase - ESP_RVA + DTB_RVA;
@@ -851,7 +874,7 @@ A54xLinuxStart (
   //
   if (FdWord != (mEspBase - ESP_RVA + 0x11000ULL)) {
     Print (
-           L"A54xLinuxDxe v13.27: scan 0x%lx vs shim 0x%lx\r\n",
+           L"A54xLinuxDxe v13.28: scan 0x%lx vs shim 0x%lx\r\n",
            (UINTN)mEspBase,
            (UINTN)FdWord
            );
@@ -871,7 +894,7 @@ A54xLinuxStart (
     PaintScreen (0x00, 0x00, 0x00);
     PaintReadout (Found);
     Print (
-           L"A54xLinuxDxe v13.27: payload outside the window - scan 0x%lx kernel 0x%lx dtb 0x%lx\r\n",
+           L"A54xLinuxDxe v13.28: payload outside the window - scan 0x%lx kernel 0x%lx dtb 0x%lx\r\n",
            (UINTN)mEspBase,
            (UINTN)mKernelBase,
            (UINTN)mDtbBase
@@ -880,7 +903,7 @@ A54xLinuxStart (
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
-    Print (L"A54xLinuxDxe v13.27: READOUT - payload outside the window\r\n");
+    Print (L"A54xLinuxDxe v13.28: READOUT - payload outside the window\r\n");
     HoldFor (30);
     return;
   }
@@ -888,7 +911,7 @@ A54xLinuxStart (
   EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.27: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.28: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -905,20 +928,20 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.27: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.28: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.27: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.28: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     HoldFor (30);
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.27: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.28: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -930,7 +953,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.27 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.28 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -954,7 +977,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.27 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.28 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
@@ -1072,6 +1095,14 @@ A54xLinuxStart (
   Status = gBS->InstallConfigurationTable (&mFdtTableGuid, (VOID *)(UINTN)mDtbBase);
   Print (L"linux: fdt table %r\r\n", Status);
 
+  //
+  // v13.28: navy = the FDT table is installed and LoadImage is next. Nothing
+  // has exercised LoadImage on this device before, so if the panel stops here
+  // the loader is where it stopped, not the kernel.
+  //
+  PaintScreen (0x00, 0x20, 0xA0);
+  HoldFor (3);
+
   Status = gBS->LoadImage (
                   FALSE,
                   gImageHandle,
@@ -1082,6 +1113,10 @@ A54xLinuxStart (
                   );
   Print (L"linux: LoadImage %r\r\n", Status);
   if (EFI_ERROR (Status)) {
+    // dark red: LoadImage refused the unpacked image - the kernel never ran
+    Print (L"linux: DARK RED - LoadImage refused 0x%lx bytes\r\n", (UINTN)KernelSize);
+    PaintScreen (0x60, 0x00, 0x00);
+    HoldFor (20);
     return;
   }
 

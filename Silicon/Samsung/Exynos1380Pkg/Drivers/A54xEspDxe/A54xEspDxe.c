@@ -49,6 +49,9 @@
 #define ESP_SIGNATURE   "A54XESP!"
 #define ESP_VERSION     1
 #define ESP_BLOCK_SIZE  512
+#define ESP_MODE_OFFSET 0x14
+#define ESP_MODE_LINUX  ((UINT32)0x314E584C)   // "LXN1" as it sits in the image
+#define ESP_FIXED_BASE  ((UINT64)0x80869000)   // the row the memory map pins
 
 typedef struct {
   CHAR8   Signature[8];
@@ -209,6 +212,7 @@ A54xEspDxeEntry (
   A54X_ESP_HEADER  *Header;
   EFI_HANDLE       Handle;
   EFI_STATUS       Status;
+  UINT32           Mode;
   UINT32           Sectors;
   UINT64           EspBase;
 
@@ -245,6 +249,38 @@ A54xEspDxeEntry (
              Header->Version, Header->ImageSize);
     }
     return EFI_SUCCESS;
+  }
+
+  //
+  // v13.28: the load base moves (v13.25 measured 0x80158000, v13.26 measured
+  // 0x801B8000), so the volume is not always inside the Reserved row the
+  // memory map pins for it. Two consequences, one per mode:
+  //
+  //   linux - nobody mounts this volume. The kernel and the DTB are read from
+  //           the payload at fixed RVAs and the ESP is never opened, so
+  //           publishing a BlockIo buys nothing while letting DiskIo,
+  //           PartitionDxe and Fat bind to a window that, at a moved base,
+  //           covers the live UEFI stack. Publish nothing.
+  //   shell - the volume is the whole point, so copy it into its own row
+  //           first and publish that instead of a window that straddles the
+  //           stack. dst < src, so the forward copy is safe even where the
+  //           two overlap.
+  //
+  Mode = *(volatile UINT32 *)(UINTN)(EspBase + ESP_MODE_OFFSET);
+  if (Mode == ESP_MODE_LINUX) {
+    DEBUG ((EFI_D_INFO, "A54xEspDxe: linux mode - no block device published\n"));
+    return EFI_SUCCESS;
+  }
+
+  if (EspBase != ESP_FIXED_BASE) {
+    DEBUG ((EFI_D_INFO, "A54xEspDxe: volume 0x%lx -> 0x%lx\n",
+            (UINT64)EspBase, (UINT64)ESP_FIXED_BASE));
+    CopyMem (
+      (VOID *)(UINTN)ESP_FIXED_BASE,
+      (VOID *)(UINTN)EspBase,
+      (UINTN)(0x200 + Header->ImageSize)
+      );
+    EspBase = ESP_FIXED_BASE;
   }
 
   mDiskBase = (UINT8 *)(UINTN)(EspBase + 0x200);
