@@ -1,6 +1,6 @@
 @echo -off
 cls
-echo A54X UEFI Shell - v13.14
+echo A54X UEFI Shell - v13.15
 echo ===========================
 echo
 echo If you can read this whole line, the panel is fine.
@@ -15,3 +15,4 @@ else
 endif
 echo
 echo No input device yet: everything above ran by itself.
+echo If this shell is showing, A54xLinuxDxe did not run (see v13.15 note).

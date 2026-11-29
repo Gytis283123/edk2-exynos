@@ -489,13 +489,13 @@ A54xLinuxStart (
   EspMode = *(volatile UINT32 *)(UINTN)(ESP_HEADER_BASE + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.12: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.15: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.12: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.15: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -507,7 +507,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.12 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.15 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -531,7 +531,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.12 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.15 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",

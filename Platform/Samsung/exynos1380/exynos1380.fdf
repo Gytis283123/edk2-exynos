@@ -165,19 +165,17 @@ READ_LOCK_STATUS   = TRUE
   # v13.5: the BlockIo producer those three were missing - it exposes the
   # FAT16 volume embedded in the boot image's zero padding.
   INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xEspDxe/A54xEspDxe.inf
-
   #
-  # v13.7: no input device exists on this port (no UsbKbDxe, no XHCI host
-  # driver, USE_UART=0), so the shell cannot be typed into. This driver
-  # waits for EndOfDxe and then starts the stock Linux Image embedded in
-  # the payload at RVA 0x2200000 with the device tree at RVA 0x4690000.
+  # v13.15 (branch linux-payload): back in. There is no input device on
+  # this port (no UsbKbDxe, no XHCI host driver, USE_UART=0), so the shell
+  # cannot be typed into; this driver waits for EndOfDxe, reads the A54XESP!
+  # mode word at 0x80751000+0x14 and, if it is "LNX1", unpacks the stock
+  # kernel Image embedded at RVA 0x1090000 and StartImage's it with the
+  # device tree at RVA 0x2110000. v13.14 took it out so the shell could be
+  # proven alone; that is done, so it returns with the memory map carved
+  # around its fixed addresses (see PlatformMemoryMapLib.c).
   #
-  # v13.14: out. A54xLinuxDxe is the other half of the v13.6 -> v13.7
-  # delta and it is the only component that was added to the dispatch set, so
-  # it stays out until the shell renders again. Its source, the ESP "LNX1"
-  # mode word and the payload layout are all still here; re-adding it is one
-  # line plus the two --file arguments in the packaging script.
-  # INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
+  INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf

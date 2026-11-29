@@ -75,19 +75,18 @@
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
 
   gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x80C50000         # DXE Heap base address
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0F3B0000         # UefiMemorySize, DXE heap size
-                                                              # v13.14: back to the v13.6 size.
-                                                              # v13.8 had cut this to 0x00480000 so
-                                                              # the embedded kernel payload could sit
-                                                              # at 0x810D0000; with the heap at
-                                                              # 0x0F3B0000 it ends exactly at
-                                                              # 0x90000000 (HLOS 1 / ECT). It MUST
-                                                              # match the "HLOS 0 Split" row in
-                                                              # PlatformMemoryMapLib.c - PrePi's
-                                                              # stack is carved from its top.
-                                                              # The Linux payload is out of this
-                                                              # build (see exynos1380.fdf) until the
-                                                              # panel renders the shell again.
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x00480000         # UefiMemorySize, DXE heap size
+                                                              # v13.15 (branch linux-payload): 4.5 MiB, the size the payload
+                                                              # forces. PrePi takes its stack from the TOP of this span
+                                                              # (StackBase = UefiMemoryBase + UefiMemorySize - StackSize),
+                                                              # i.e. 0x81090000..0x810D0000, ending exactly at the embedded
+                                                              # kernel at 0x810D0000. It MUST equal the "HLOS 0 Split A" row
+                                                              # in PlatformMemoryMapLib.c.
+                                                              # This is NOT the pool any more: that row is only one of three
+                                                              # Conventional spans now (4.5 + 94 + 27 MiB, ~189 MiB total, plus
+                                                              # the 64 MiB LoadImage row), all ending at 0x90000000. v13.8 cut
+                                                              # the SINGLE 243.7 MiB row to 4.5 MiB and starved DXE; that mistake
+                                                              # is not repeated here.
 
   # Frame buffer: A54 5G panel is 1080x2340. S-Boot scans out the splash
   # from a buffer the DPU fetches without IOMMU translation, so the fb
