@@ -87,14 +87,14 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     // kernel payload, with the heap starting above it instead of being split
     // in five places.
     //
-    //   heap A   0x80CF8000..0x81140000   4.2 MiB of DXE pages
-    //   payload  0x81140000..0x82340000   kernel 0x1057968 B at 0x811E8000
+    //   heap A   0x80CF8000..0x81000000   3.0 MiB of DXE pages
+    //   payload  0x81000000..0x82600000   kernel 0x1057968 B at 0x811E8000
     //                                     (base + 0x1090000), DTB at
     //                                     0x82268000 ending 0x822D413C; both
     //                                     Reserved, and the row also covers
     //                                     the image's own tail to 0x82318000
-    //   heap B   0x82340000..0x90000000   220.8 MiB of DXE pages
-    //   PrePi    0x82340000..0x90000000   PcdUefiMemPoolBase/Size, i.e. heap B
+    //   heap B   0x82600000..0x90000000   218.0 MiB of DXE pages
+    //   PrePi    0x82600000..0x90000000   PcdUefiMemPoolBase/Size, i.e. heap B
     //                                     from its first byte, so the FVMAIN
     //                                     PrePi unpacks cannot land on the
     //                                     kernel. Ends exactly at 0x90000000
@@ -102,12 +102,20 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     //
     // The 17-row map also carved a Conventional "Linux RAM" 0x88000000.. and
     // put a Reserved "Unpack Buffer" on top of the PrePi stack; neither is
-    // here. v13.26 keeps the same 14 rows and only moves their boundaries to
-    // the measured base, so the hole the kernel is unpacked into is Reserved
-    // and the DTB tail no longer falls into heap B.
-    {"HLOS 0 Split A",    0x80CF8000, 0x00448000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"Linux Payload",     0x81140000, 0x01200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-    {"HLOS 0 Split B",    0x82340000, 0x0DCC0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    // here.
+    //
+    // v13.27: the FD / ESP / stack / vector rows above are the *expected*
+    // placement - the FD carve in MemoryInitPeiLib and the shell want them -
+    // but the kernel and the DTB must not depend on where S-Boot puts the
+    // image, because its choice moved 0x60000 between two flashed builds
+    // (0x80158000 -> 0x801B8000). So the row that protects them is a fixed
+    // window instead: 22 MiB from 0x81000000, wide enough for the kernel at
+    // base + 0x1090000 and the DTB at base + 0x2110000 for any base in
+    // 0x7FF70000..0x8048BEC4, and the pool starts above it. A54xLinuxDxe
+    // re-checks the window every boot and refuses to unpack outside it.
+    {"HLOS 0 Split A",    0x80CF8000, 0x00308000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"Linux Payload",     0x81000000, 0x01600000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    {"HLOS 0 Split B",    0x82600000, 0x0DA00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
     // span Conventional (= free for the DXE allocator) and that is where the

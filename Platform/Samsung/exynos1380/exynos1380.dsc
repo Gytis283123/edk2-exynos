@@ -63,10 +63,16 @@
   # from its own PC for _FVH - and MemoryInitPeiLib's FD carve only needs the
   # [PcdFdBaseAddress, +PcdFdSize) span to sit inside one SYSTEM_MEMORY
   # resource HOB, which the merged DRAM rows satisfy. What DID have to move
-  # are the PCDs the C code dereferences directly: the image is loaded at
-  # 0x80158000 (v13.25 readout), so the FD ends at 0x80869000, the ESP at
-  # 0x80CA8000, the stack slot at 0x80CE8000, the vectors at 0x80CE8000 and
-  # the pool starts at 0x82340000, the end of the "Linux Payload" row.
+  # are the PCDs the C code dereferences directly, and even those only matter
+  # for the expected placement (v13.25 readout: image at 0x80158000, FD ends
+  # 0x80869000, volume ends 0x80CA8000, stack slot 0x80CA8000, vectors
+  # 0x80CE8000). The pool is the one that must not follow the base, so it
+  # starts above the fixed payload window instead: 0x82600000.
+  #
+  # v13.27: the load address is not deterministic (v13.26 measured
+  # 0x801B8000, 0x60000 higher, with the same arithmetic), so the kernel and
+  # DTB are protected by the "Linux Payload" row 0x81000000..0x82600000,
+  # which the C code checks every boot, and the pool starts at its end.
   gArmTokenSpaceGuid.PcdFdBaseAddress|0x80051000
   gArmTokenSpaceGuid.PcdFdSize|0x00700000
   gArmTokenSpaceGuid.PcdFvBaseAddress|0x80051000
@@ -86,8 +92,8 @@
   gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x80CA8000      # UEFI Stack (v13.26)
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
 
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x82340000         # DXE Heap base (v13.26)
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0DCC0000         # UefiMemorySize, DXE heap size (v13.26)
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x82600000         # DXE Heap base (v13.27)
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0DA00000         # UefiMemorySize, DXE heap size (v13.27)
                                                               # v13.14: back to the v13.6 size.
                                                               # v13.8 had cut this to 0x00480000 so
                                                               # the embedded kernel payload could sit

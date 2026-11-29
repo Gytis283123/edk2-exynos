@@ -7,7 +7,7 @@
   writes a 512-byte A54XESP! header plus a complete MBR/FAT16 volume into the
   zero padding at RVA 0x711000.
 
-  v13.26: the image runs at 0x80158000. That is measured, not inferred: the
+  v13.27: the image runs at 0x80158000. That is measured, not inferred: the
   v13.25 readout photographed the signature at 0x80869000 and BootShim's own
   FD word at 0x80000008 as 0x80169000, and (0x80869000 - 0x700000) is
   exactly the FD that word points at. So the header lands at 0x80869000 and
@@ -38,11 +38,14 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 
-// Where the ESP header starts in DRAM: FD_BASE 0x80169000 + 0x700000, i.e.
-// the first byte after the FD. FD_BASE is PAYLOAD_BASE 0x80158000 + 0x11000;
-// see A54xLinuxDxe.c for how that base was measured (v13.25 readout).
-#define ESP_BASE        ((UINT64)0x80869000)
-#define ESP_MAX_SIZE    ((UINT64)0x43F000)   // up to the PrePi stack
+// v13.27: the image does NOT sit at a fixed address. Two boots of an image of
+// identical size landed 0x60000 apart - the v13.25 readout measured 0x80158000
+// and the v13.26 readout 0x801B8000, both times with the signature at
+// base + 0x711000 and the FD word at base + 0x11000 - so a constant here can
+// only ever be right for one of them. Find the volume by its own signature.
+#define ESP_SCAN_BASE   ((UINT64)0x80000000)   // first byte of HLOS DRAM
+#define ESP_SCAN_END    ((UINT64)0x90000000)   // HLOS 1 starts here
+#define ESP_MAX_SIZE    ((UINT64)0x43F000)     // what this build packs
 #define ESP_SIGNATURE   "A54XESP!"
 #define ESP_VERSION     1
 #define ESP_BLOCK_SIZE  512
@@ -164,7 +167,35 @@ A54xEspFlushBlocks (
 }
 
 /**
-  Entry point: look for the ESP header, describe the volume and install
+  Find the "A54XESP!" header in DRAM.
+
+  One page walk of HLOS DRAM, an 8-byte compare per page: 64K iterations. The
+  pages are identity-mapped by the time this driver is dispatched - the Linux
+  driver runs the same walk at EndOfDxe - and a signature that appears at two
+  addresses would mean the image is loaded twice, so the first hit wins.
+
+  @retval 0  no header found.
+  @return    address of the header, i.e. the base of the volume.
+**/
+STATIC
+UINT64
+A54xFindEspBase (
+  VOID
+  )
+{
+  UINT64  Address;
+
+  for (Address = ESP_SCAN_BASE; Address < ESP_SCAN_END; Address += 0x1000) {
+    if (CompareMem ((VOID *)(UINTN)Address, ESP_SIGNATURE, 8) == 0) {
+      return Address;
+    }
+  }
+
+  return 0;
+}
+
+/**
+  Entry point: find the ESP header, describe the volume and install
   BlockIo + DevicePath. A missing header is not an error - a build made
   without a payload simply exposes no extra file system.
 **/
@@ -179,14 +210,26 @@ A54xEspDxeEntry (
   EFI_HANDLE       Handle;
   EFI_STATUS       Status;
   UINT32           Sectors;
+  UINT64           EspBase;
 
-  Header = (A54X_ESP_HEADER *)(UINTN)ESP_BASE;
+  EspBase = A54xFindEspBase ();
+
+  if (EspBase == 0) {
+    DEBUG ((
+      EFI_D_WARN,
+      "A54xEspDxe: no A54XESP! signature in 0x%lx..0x%lx\n",
+      (UINT64)ESP_SCAN_BASE,
+      (UINT64)ESP_SCAN_END
+      ));
+    if ((gST != NULL) && (gST->ConOut != NULL)) {
+      Print (L"A54xEspDxe: no embedded ESP found\n");
+    }
+    return EFI_SUCCESS;
+  }
+
+  Header = (A54X_ESP_HEADER *)(UINTN)EspBase;
 
   if (CompareMem (Header->Signature, ESP_SIGNATURE, 8) != 0) {
-    DEBUG ((EFI_D_WARN, "A54xEspDxe: no A54XESP! header at 0x%lx\n", (UINT64)ESP_BASE));
-    if ((gST != NULL) && (gST->ConOut != NULL)) {
-      Print (L"A54xEspDxe: no embedded ESP at 0x%lx\n", (UINT64)ESP_BASE);
-    }
     return EFI_SUCCESS;
   }
 
@@ -204,7 +247,7 @@ A54xEspDxeEntry (
     return EFI_SUCCESS;
   }
 
-  mDiskBase = (UINT8 *)(UINTN)(ESP_BASE + 0x200);
+  mDiskBase = (UINT8 *)(UINTN)(EspBase + 0x200);
   Sectors   = Header->ImageSize / ESP_BLOCK_SIZE;
 
   ZeroMem (&mMedia, sizeof (mMedia));
@@ -251,10 +294,10 @@ A54xEspDxeEntry (
   }
 
   DEBUG ((EFI_D_INFO, "A54xEspDxe: ESP at 0x%lx, %u sectors (%u KiB)\n",
-          (UINT64)ESP_BASE, Sectors, (UINT32)(Header->ImageSize / 1024)));
+          (UINT64)EspBase, Sectors, (UINT32)(Header->ImageSize / 1024)));
   if ((gST != NULL) && (gST->ConOut != NULL)) {
     Print (L"A54xEspDxe: embedded ESP, %u KiB at 0x%lx\n",
-           (UINT32)(Header->ImageSize / 1024), (UINT64)ESP_BASE);
+           (UINT32)(Header->ImageSize / 1024), (UINT64)EspBase);
   }
 
   return EFI_SUCCESS;
