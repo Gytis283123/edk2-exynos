@@ -99,16 +99,6 @@
 #define KERNEL_PACKED_SIZE   (0x01057968U)
 #define DTB_BASE             ((UINT64)0x82150000)
 #define DTB_SIZE             (0x0006C13CU)
-// Where the Tiano stream is unpacked. A fixed address, not AllocatePages:
-// the arm64 EFI stub refuses to run a kernel image that is not 2 MiB
-// aligned, and EDK2's allocator hands out 4 KiB-aligned pages. Unpacking
-// here leaves 0x88000000 (2 MiB aligned, the first free conventional
-// descriptor the GCD will see) as the address gBS->LoadImage picks.
-#define KERNEL_RAW_BASE      ((UINT64)0x8C000000)
-// Samsung's kernel log buffer, straight out of the stock recovery cmdline
-// ("sec_debug_next=0x200000@0x91200000") and the same size as the 2 MiB
-// last_kmsg dump this tree already carries. /proc/iomem reports 0x91200000 as
-// ordinary System RAM, unlike the 0x96000000 span the modem shares.
 #define SEC_LOG_BASE         ((UINT64)0x91200000)
 #define SEC_LOG_SIZE         (0x00200000U)
 // Only the last few lines are shown, one blank row apart: the two screens
@@ -468,14 +458,18 @@ A54xLinuxStart (
   UINT32                      KernelSize;
   UINT32                      ScratchSize;
   UINT32                      ImageSize;
+  UINTN                       Pages;
   UINT32                      EspMode;
-  CHAR16                      CmdLine[] =
-    L"console=ram loglevel=7 ignore_loglevel nokaslr arm64.nomte "
-    L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=0 "
-    L"lcdtype=8388613 mcd-panel.boot_panel_id=8388613 mcd-panel.board_rev=8 "
+  // v13.22: CHAR8, not CHAR16. LoadOptions is a byte string to the arm64 stub
+  // (it appends it to /chosen/bootargs verbatim), so a UCS-2 literal would
+  // reach the kernel as "c\0o\0n\0..." and parse as garbage.
+  CHAR8                       CmdLine[] =
+    "console=ram loglevel=7 ignore_loglevel nokaslr arm64.nomte "
+    "clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=0 "
+    "lcdtype=8388613 mcd-panel.boot_panel_id=8388613 mcd-panel.board_rev=8 "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
     // the next boot would have nothing of ours to read back.
-    L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C";
+    "sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C";
 
   KernelHandle = NULL;
   Kernel       = NULL;
@@ -483,47 +477,56 @@ A54xLinuxStart (
 
   gBS->CloseEvent (Event);
 
-  // v13.18 LADDER STEP 1 (branch linux-payload only): do NOTHING here.
+  // v13.22 (branch linux-payload): the handoff. v13.19 and v13.20 cleared the
+  // payload and this module as suspects, v13.21 cleared the minimal carve, so
+  // the boot is finally allowed to run past the point the panel could never
+  // describe:
   //
-  // v13.17 (same map, pool and payload as v13.16, this routine reduced to
-  // one print) left the panel exactly as v13.15/v13.16 did, so the driver's
-  // EndOfDxe work is NOT what stops the boot. That leaves the other half of
-  // the v13.15 delta. This build walks back to the known-good v13.14
-  // configuration and adds exactly one thing back: this module in the FV.
+  //   0x810D0000  stock Image, Tiano-compressed   (0x1057968 B, Reserved row)
+  //   0x82150000  sboot device tree               (0x0006C13C B, Reserved row)
+  //   heap B      decompressed Image (38316544 B) and LoadImage's own
+  //               40894464-byte copy of it
   //
-  //   exynos1380.dsc            identical to a54x (v13.14) - md5 630a91dd...
-  //   PlatformMemoryMapLib.c    identical to a54x (v13.14) - md5 64ce65d9...
-  //                             (12 rows, one HLOS 0 Split heap, no carve)
-  //   PcdUefiMemPoolBase        0x80C50000 + 0x0F3B0000, as v13.14
-  //   payload / DTB in image    none - the packaging has no --file args
-  //   ESP mode word             shell (A54xLinuxDxe never reads it here)
-  //   A54xLinuxDxe in the FDF   yes  <-- the only variable against v13.14
+  // The A54XESP! mode word decides. LNX1 = this routine owns the panel from
+  // here on; anything else and the shell keeps it, exactly as in every build
+  // up to v13.21.
   //
-  //   shell appears  -> merely carrying this module is harmless; step 2 puts
-  //                     the kernel + DTB back in the image (still no map
-  //                     carve) and step 3 adds the carve.
-  //   same stripes   -> the module's mere presence in the FV breaks the boot
-  //                     and the fix has to come from the FV/FDF side (size,
-  //                     dispatch order), not from the memory map.
-  Print (
-         L"A54xLinuxDxe v13.18: idle step - v13.14 map, driver present. "
-         L"Shell next.\r\n"
-         );
-  return;
-
+  // Colour legend, because the photo is the only telemetry there is:
+  //   black/blue  reached EndOfDxe in linux mode, nothing unpacked yet
+  //   YELLOW      decompressed, FDT table installed, LoadImage succeeded,
+  //               StartImage about to be called
+  //   RED         StartImage RETURNED - the kernel did not take the machine,
+  //               and the text on the red field says why
+  //   anything else (black, a kernel frame)  the kernel is running
   // v13.12: the mode word decides who owns the panel. Reading it is a plain
   // load from the image's own zero padding - no storage, no protocol, and
   // nothing to undo if the header is missing.
   EspMode = *(volatile UINT32 *)(UINTN)(ESP_HEADER_BASE + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.18: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.22: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
+
+    // v13.22 insurance: the mode-word gate has never been exercised on this
+    // device, so leave a mark on this path too. Six seconds of dark orange and
+    // the word that was read means the module IS dispatched and the word is not
+    // LNX1; a boot that goes straight from the logo to the shell means the
+    // module never ran at all. Without this the two failures look identical.
+    PaintScreen (0xC0, 0x50, 0x00);
+    if (gST->ConOut != NULL) {
+      gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
+    }
+
+    Print (
+           L"A54xLinuxDxe v13.22: ORANGE - shell mode, word 0x%x\r\n",
+           (UINTN)EspMode
+           );
+    HoldFor (6);
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.18: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.22: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -535,7 +538,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.18 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.22 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -546,20 +549,20 @@ A54xLinuxStart (
 
   // v13.10: the previous boot's kernel log, last lines only.
   DumpSecLog ();
-  Print (L"seclog: hold 25 s, then the staged test\r\n");
-  HoldFor (25);
+  Print (L"seclog: hold 4 s, then the staged test\r\n");
+  HoldFor (4);
 
   // v13.9: staged display test. The blue field and the step report stay on
   // the panel while the kernel is unpacked and loaded, so one photo of the
   // blue screen carries the status of every step. The colour then changes
-  // on a fixed schedule; whatever replaces RED was written by something
+  // on a fixed schedule; whatever replaces YELLOW was written by something
   // other than UEFI.
   Status = PaintScreen (0x10, 0x10, 0x90);
   if (gST->ConOut != NULL) {
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.18 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.22 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
@@ -594,9 +597,29 @@ A54xLinuxStart (
     return;
   }
 
-  Kernel = (VOID *)(UINTN)KERNEL_RAW_BASE;
-  Print (L"linux: unpack -> 0x%lx\r\n", (UINT64)(UINTN)Kernel);
-
+  // v13.22: AllocatePages instead of the fixed 0x8C000000 that the 17-row
+  // carve used to reserve. This buffer only has to hold the Image until
+  // LoadImage has copied it into its own 0x2700000-byte allocation, so 4 KiB
+  // alignment is enough: the arm64 stub relocates itself when it is not 2 MiB
+  // aligned (flags bit 3, relocatable, is set in this kernel).
+  Pages  = EFI_SIZE_TO_PAGES ((UINTN)KernelSize);
+  Kernel = NULL;
+  Status = gBS->AllocatePages (
+                  AllocateAnyPages,
+                  EfiLoaderData,
+                  Pages,
+                  (EFI_PHYSICAL_ADDRESS *)(VOID *)&Kernel
+                  );
+  Print (
+         L"linux: unpack -> 0x%lx, %u pages %r\r\n",
+         (UINT64)(UINTN)Kernel,
+         (UINTN)Pages,
+         Status
+         );
+  if (EFI_ERROR (Status) || (Kernel == NULL)) {
+    Print (L"linux: no room for the image\r\n");
+    return;
+  }
   if (ScratchSize != 0) {
     Scratch = AllocatePool (ScratchSize);
     if (Scratch == NULL) {
@@ -605,20 +628,15 @@ A54xLinuxStart (
     }
   }
 
+  // 3 arguments: source, destination, scratch. There is no size argument at
+  // all - Tiano's header carries the uncompressed size, GetInfo() already
+  // handed it to us, and the destination below is at least that big.
   Status = UefiDecompress (
              (VOID *)(UINTN)KERNEL_PACKED_BASE,
              Kernel,
              Scratch
              );
-  Print (
-         L"linux: unpacked 0x%x at 0x%lx %r\r\n",
-         (UINTN)KernelSize,
-         (UINT64)(UINTN)Kernel,
-         Status
-         );
-  if (EFI_ERROR (Status)) {
-    return;
-  }
+  Print (L"linux: unpacked %r\r\n", Status);
 
   if (*(UINT16 *)Kernel != 0x5A4D) {
     Print (L"linux: no MZ in unpacked image\r\n");
@@ -630,8 +648,13 @@ A54xLinuxStart (
     return;
   }
 
+  // 0x2700000 for this kernel. Anything else means the stream unpacked short
+  // (Tiano has no size check of its own), so say so instead of guessing.
   ImageSize = *(UINT32 *)((UINTN)Kernel + 0x10);
   Print (L"linux: arm64 image_size 0x%x\r\n", (UINTN)ImageSize);
+  if (ImageSize != 0x2700000) {
+    Print (L"linux: image_size 0x%x, expected 0x2700000\r\n", (UINTN)ImageSize);
+  }
 
   Status = gBS->InstallConfigurationTable (&mFdtTableGuid, (VOID *)(UINTN)DTB_BASE);
   Print (L"linux: fdt table %r\r\n", Status);
@@ -659,25 +682,24 @@ A54xLinuxStart (
     LoadedImage->LoadOptions     = CmdLine;
   }
 
-  Print (L"linux: blue 20 s, green 8 s, then red\r\n");
-  HoldFor (20);
-
-  Status = PaintScreen (0x10, 0xC0, 0x10);
+  Print (L"linux: YELLOW, then StartImage\r\n");
+  Status = PaintScreen (0xE0, 0xD0, 0x00);
   if (gST->ConOut != NULL) {
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"linux: GREEN - fill(G) %r, UEFI still owns the panel\r\n", Status);
-  HoldFor (8);
-
-  Status = PaintScreen (0xE0, 0x10, 0x10);
-  if (gST->ConOut != NULL) {
-    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-  }
-
-  Print (L"linux: RED - fill(R) %r, StartImage now\r\n", Status);
+  Print (L"linux: YELLOW - fill(Y) %r, StartImage now\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
-  Print (L"linux: StartImage returned %r\r\n", Status);
+
+  // Getting here means the kernel did NOT take the machine: the arm64 stub
+  // returned instead of leaving through ExitBootServices. Red plus that status
+  // is the answer; a panel that is not red means the kernel is running.
+  PaintScreen (0xE0, 0x10, 0x10);
+  if (gST->ConOut != NULL) {
+    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
+  }
+
+  Print (L"linux: RED - StartImage returned %r\r\n", Status);
 }
 
 /**
