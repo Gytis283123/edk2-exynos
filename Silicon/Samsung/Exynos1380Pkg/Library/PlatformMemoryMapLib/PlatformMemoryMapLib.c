@@ -51,28 +51,35 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
 
 //--------------------- DDR --------------------- */
 
-    // v7.6: the FD runs IN PLACE inside the payload load region
-    // (0x800B0000 + FD RVA 0x11000 = 0x800C1000). S-Boot loaded our boot
-    // image there itself, so every byte of the span is proven AP-writable
-    // at handoff - the FD copy to 0xA4000000 clean-reset the phone on
-    // every v7.2+ build (unproven DRAM; v7.1 with FD @0x90000000 hung
-    // instead). The BootShim verifies the FV magic at FD_BASE and jumps;
-    // there is no copy step at all.
+    // v7.6: the FD runs IN PLACE inside the payload load region. S-Boot loads
+    // our boot image itself, so every byte of the span is proven AP-writable
+    // at handoff - the FD copy to 0xA4000000 clean-reset the phone on every
+    // v7.2+ build (unproven DRAM; v7.1 with FD @0x90000000 hung instead).
+    // BootShim verifies the FV magic at FD_BASE and jumps; no copy step.
 
-    // v13.6: addresses are the real ones. S-Boot loads the payload at
-    // 0x80040000, so the FD sits at 0x80040000 + 0x11000 = 0x80051000 and the
-    // FD row must start exactly at PcdFdBaseAddress - MemoryInitPeiLib.c
-    // chooses the row to split by matching that address, and ASSERTs if no
-    // SYSTEM_MEMORY row contains [PcdFdBaseAddress, +PcdFdSize).
-    {"HLOS 0a",           0x80000000, 0x00051000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-    {"UEFI FD (in-place)",0x80051000, 0x00700000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},
+    // v13.26: the base is MEASURED now. The v13.25 readout painted
+    //   scan found "A54XESP!" at        0x80869000
+    //   BootShim's FD word 0x80000008 = 0x80169000
+    //   0x807C1000 = FF.., 0x81140000 = 00.., 0x821C0000 = packed kernel
+    // and all three region reads match the built image byte for byte once it
+    // is shifted up by 0xA8000, while 0x80869000 - 0x80169000 = 0x700000 is
+    // exactly the FD size. So S-Boot loads this boot image at 0x80158000 and
+    // every row below is that base plus the payload's own RVA. v13.6..v13.25
+    // had them 0xA8000 lower, which sent both drivers to the wrong DRAM.
+    //
+    //   FD    0x80158000 + 0x00711000 = 0x80869000  (shim, PE headers, FD)
+    //   ESP   0x80869000 + 0x0043F000 = 0x80CA8000  (end of the volume)
+    //   stack 0x80CA8000 + 0x00040000 = 0x80CE8000
+    //   vecs  0x80CE8000 + 0x00010000 = 0x80CF8000
+    {"HLOS 0a",           0x80000000, 0x00158000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+    {"UEFI FD (in-place)",0x80158000, 0x00711000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},
     // The embedded A54x ESP: the zero padding inside SizeOfImage between the
-    // end of the FD (0x80751000) and the early PrePi stack (0x80C00000).
-    // Reserved so the DXE allocator can never hand it out; A54xEspDxe
-    // publishes it as a BlockIo disk.
-    {"A54x ESP",          0x80751000, 0x004AF000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-    {"UEFI Stack",        0x80C00000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
-    {"CPU Vectors",       0x80C40000, 0x00010000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsCode, WRITE_BACK},
+    // end of the FD (0x80869000) and the end of the volume. Reserved so the
+    // DXE allocator can never hand it out; A54xEspDxe publishes it as a
+    // BlockIo disk.
+    {"A54x ESP",          0x80869000, 0x0043F000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    {"UEFI Stack",        0x80CA8000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
+    {"CPU Vectors",       0x80CE8000, 0x00010000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsCode, WRITE_BACK},
     // v13.21 (branch linux-payload): v13.20 proved the pool itself can move -
     // it booted to the shell with 0x821D0000 + 0x09E30000 - so the 17-row
     // carve of v13.15..v13.17, and nothing else, is what broke those builds.
@@ -80,23 +87,27 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     // kernel payload, with the heap starting above it instead of being split
     // in five places.
     //
-    //   heap A   0x80C50000..0x810D0000   4.5 MiB of DXE pages (as v13.14)
-    //   payload  0x810D0000..0x821D0000   kernel 0x1057968 B at the row start,
-    //                                     DTB at 0x82150000 (0x6C13C B)
-    //   heap B   0x821D0000..0x90000000   222.2 MiB of DXE pages
-    //   PrePi    0x82300000..0x90000000   PcdUefiMemPoolBase/Size, above the
-    //                                     payload, so the FVMAIN PrePi unpacks
-    //                                     from the pool base cannot land on
-    //                                     the kernel. Heap B still ends
-    //                                     exactly at 0x90000000 (HLOS 1).
+    //   heap A   0x80CF8000..0x81140000   4.2 MiB of DXE pages
+    //   payload  0x81140000..0x82340000   kernel 0x1057968 B at 0x811E8000
+    //                                     (base + 0x1090000), DTB at
+    //                                     0x82268000 ending 0x822D413C; both
+    //                                     Reserved, and the row also covers
+    //                                     the image's own tail to 0x82318000
+    //   heap B   0x82340000..0x90000000   220.8 MiB of DXE pages
+    //   PrePi    0x82340000..0x90000000   PcdUefiMemPoolBase/Size, i.e. heap B
+    //                                     from its first byte, so the FVMAIN
+    //                                     PrePi unpacks cannot land on the
+    //                                     kernel. Ends exactly at 0x90000000
+    //                                     (HLOS 1 / ECT).
     //
     // The 17-row map also carved a Conventional "Linux RAM" 0x88000000.. and
     // put a Reserved "Unpack Buffer" on top of the PrePi stack; neither is
-    // here. A54xLinuxDxe is back in the FV but still inert in shell mode, so
-    // this build ends in the shell whatever happens after the map is built.
-    {"HLOS 0 Split A",    0x80C50000, 0x00480000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"Linux Payload",     0x810D0000, 0x01100000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-    {"HLOS 0 Split B",    0x821D0000, 0x0DE30000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    // here. v13.26 keeps the same 14 rows and only moves their boundaries to
+    // the measured base, so the hole the kernel is unpacked into is Reserved
+    // and the DTB tail no longer falls into heap B.
+    {"HLOS 0 Split A",    0x80CF8000, 0x00448000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"Linux Payload",     0x81140000, 0x01200000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    {"HLOS 0 Split B",    0x82340000, 0x0DCC0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
     // span Conventional (= free for the DXE allocator) and that is where the

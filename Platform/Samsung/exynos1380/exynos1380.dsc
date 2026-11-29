@@ -55,12 +55,24 @@
   # gap between the (now correct) FD row and the ESP row, the ASSERT fired, and
   # the boot dead-looped with the last frame still on the panel - a pure white
   # screen. Both numbers now describe the same, real, verified location.
+  #
+  # v13.26: the FD PCDs stay where they are on purpose (build.sh passes
+  # -D FD_BASE=0x800C1000, so the AutoGen.h value is that one; the DSC value
+  # below is only the fallback). PrePi does not use them to find its FV -
+  # PlatformGetFvBase() walks DOWN
+  # from its own PC for _FVH - and MemoryInitPeiLib's FD carve only needs the
+  # [PcdFdBaseAddress, +PcdFdSize) span to sit inside one SYSTEM_MEMORY
+  # resource HOB, which the merged DRAM rows satisfy. What DID have to move
+  # are the PCDs the C code dereferences directly: the image is loaded at
+  # 0x80158000 (v13.25 readout), so the FD ends at 0x80869000, the ESP at
+  # 0x80CA8000, the stack slot at 0x80CE8000, the vectors at 0x80CE8000 and
+  # the pool starts at 0x82340000, the end of the "Linux Payload" row.
   gArmTokenSpaceGuid.PcdFdBaseAddress|0x80051000
   gArmTokenSpaceGuid.PcdFdSize|0x00700000
   gArmTokenSpaceGuid.PcdFvBaseAddress|0x80051000
   gArmTokenSpaceGuid.PcdFvSize|0x00700000
 
-  gArmTokenSpaceGuid.PcdCpuVectorBaseAddress|0x80C40000     # CPU Vectors
+  gArmTokenSpaceGuid.PcdCpuVectorBaseAddress|0x80CE8000     # CPU Vectors (v13.26)
   gArmTokenSpaceGuid.PcdArmArchTimerFreqInHz|26000000
   gArmTokenSpaceGuid.PcdArmArchTimerSecIntrNum|13
   gArmTokenSpaceGuid.PcdArmArchTimerIntrNum|14
@@ -71,11 +83,11 @@
   gArmTokenSpaceGuid.PcdGicInterruptInterfaceBase|0x12B02000
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision|0x00001380
-  gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x80C00000      # UEFI Stack
+  gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x80CA8000      # UEFI Stack (v13.26)
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
 
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x82300000         # DXE Heap base address
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0DD00000         # UefiMemorySize, DXE heap size
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x82340000         # DXE Heap base (v13.26)
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0DCC0000         # UefiMemorySize, DXE heap size (v13.26)
                                                               # v13.14: back to the v13.6 size.
                                                               # v13.8 had cut this to 0x00480000 so
                                                               # the embedded kernel payload could sit

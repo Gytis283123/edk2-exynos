@@ -4,11 +4,19 @@
 
   The payload S-Boot loads is 0x2700000 bytes but only the first 0x711000
   are used (64 KiB header block, BootShim, 7 MiB FD). tools/make-pe-wrap.py
-  writes a 512-byte A54XESP! header plus a complete MBR/FAT16 volume into
-  the zero padding at RVA 0x711000, which lands at physical 0x80751000 when
-  S-Boot loads the image at 0x80040000 (proven: the FD showed up at
-  0x80051000 in the v13.4 shell). PlatformMemoryMapLib reserves that span
-  as EfiReservedMemoryType so the DXE allocator can never hand it out.
+  writes a 512-byte A54XESP! header plus a complete MBR/FAT16 volume into the
+  zero padding at RVA 0x711000.
+
+  v13.26: the image runs at 0x80158000. That is measured, not inferred: the
+  v13.25 readout photographed the signature at 0x80869000 and BootShim's own
+  FD word at 0x80000008 as 0x80169000, and (0x80869000 - 0x700000) is
+  exactly the FD that word points at. So the header lands at 0x80869000 and
+  reaches 0x80CA8000, where the PrePi stack slot begins: 0x43F000 bytes,
+  which is the size the volume is built with. PlatformMemoryMapLib reserves
+  exactly that span as EfiReservedMemoryType so the DXE allocator can never
+  hand it out. Up to v13.25 this driver read 0xA8000 LOWER than that (and
+  before v13.24 0x70000 lower still), so it never found its own header and
+  never published the volume.
 
   The three Print() calls are guarded: PrePi enters DXE with ConOut still
   NULL, and the DEBUG build's Print() ASSERTs in that case. A driver that
@@ -30,9 +38,11 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 
-// Where the ESP header starts in DRAM. FD_BASE (0x80051000) + 0x700000.
-#define ESP_BASE        ((UINT64)0x80751000)
-#define ESP_MAX_SIZE    ((UINT64)0x4AF000)   // up to the PrePi stack
+// Where the ESP header starts in DRAM: FD_BASE 0x80169000 + 0x700000, i.e.
+// the first byte after the FD. FD_BASE is PAYLOAD_BASE 0x80158000 + 0x11000;
+// see A54xLinuxDxe.c for how that base was measured (v13.25 readout).
+#define ESP_BASE        ((UINT64)0x80869000)
+#define ESP_MAX_SIZE    ((UINT64)0x43F000)   // up to the PrePi stack
 #define ESP_SIGNATURE   "A54XESP!"
 #define ESP_VERSION     1
 #define ESP_BLOCK_SIZE  512
