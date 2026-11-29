@@ -483,30 +483,31 @@ A54xLinuxStart (
 
   gBS->CloseEvent (Event);
 
-  // v13.17 DIAGNOSTIC (branch linux-payload only): do NOTHING at EndOfDxe.
+  // v13.18 LADDER STEP 1 (branch linux-payload only): do NOTHING here.
   //
-  // v13.14 booted to a shell with this driver left out of the FDF. v13.15
-  // put it back (together with the payload and the carved map) and the
-  // panel stopped showing any PrePi stage colour. v13.16 fixed the PrePi
-  // pool and changed nothing on screen, so the pool was not the whole
-  // story. In v13.15/v13.16 the driver is the only thing that *acts* after
-  // DxeCore, and its first act is a full-screen Blt plus a 25 s hold -
-  // which cannot leave a striped panel. This build keeps every other
-  // v13.16 ingredient (17-row map, pool at 0x821D0000, embedded kernel and
-  // DTB, LNX1 mode word, ESP, FDF entry) and turns only this routine into
-  // a print. One flash therefore says which half is broken:
+  // v13.17 (same map, pool and payload as v13.16, this routine reduced to
+  // one print) left the panel exactly as v13.15/v13.16 did, so the driver's
+  // EndOfDxe work is NOT what stops the boot. That leaves the other half of
+  // the v13.15 delta. This build walks back to the known-good v13.14
+  // configuration and adds exactly one thing back: this module in the FV.
   //
-  //   shell / console text  -> DXE ran, the map, the pool and the payload
-  //                            are fine, and the EndOfDxe work below is
-  //                            what stops the boot. Re-enable it one step
-  //                            at a time in v13.18, starting after the
-  //                            25 s hold.
-  //   same stripes          -> the driver is innocent; the regression is
-  //                            in the map / pool / payload half and the
-  //                            next build puts the v13.14 map back.
+  //   exynos1380.dsc            identical to a54x (v13.14) - md5 630a91dd...
+  //   PlatformMemoryMapLib.c    identical to a54x (v13.14) - md5 64ce65d9...
+  //                             (12 rows, one HLOS 0 Split heap, no carve)
+  //   PcdUefiMemPoolBase        0x80C50000 + 0x0F3B0000, as v13.14
+  //   payload / DTB in image    none - the packaging has no --file args
+  //   ESP mode word             shell (A54xLinuxDxe never reads it here)
+  //   A54xLinuxDxe in the FDF   yes  <-- the only variable against v13.14
+  //
+  //   shell appears  -> merely carrying this module is harmless; step 2 puts
+  //                     the kernel + DTB back in the image (still no map
+  //                     carve) and step 3 adds the carve.
+  //   same stripes   -> the module's mere presence in the FV breaks the boot
+  //                     and the fix has to come from the FV/FDF side (size,
+  //                     dispatch order), not from the memory map.
   Print (
-         L"A54xLinuxDxe v13.17: DISABLED diagnostic build - returning, "
-         L"shell should follow\r\n"
+         L"A54xLinuxDxe v13.18: idle step - v13.14 map, driver present. "
+         L"Shell next.\r\n"
          );
   return;
 
@@ -516,13 +517,13 @@ A54xLinuxStart (
   EspMode = *(volatile UINT32 *)(UINTN)(ESP_HEADER_BASE + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.17: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.18: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.17: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.18: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -534,7 +535,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.17 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.18 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -558,7 +559,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.17 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.18 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",

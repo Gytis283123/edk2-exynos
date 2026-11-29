@@ -1,6 +1,6 @@
 @echo -off
 cls
-echo A54X UEFI Shell - v13.17
+echo A54X UEFI Shell - v13.19
 echo ===========================
 echo
 echo If you can read this whole line, the panel is fine.
@@ -15,4 +15,4 @@ else
 endif
 echo
 echo No input device yet: everything above ran by itself.
-echo If this shell is showing, A54xLinuxDxe did not run (see v13.17 note).
+echo v13.19: v13.14 firmware + kernel in the image, driver out.

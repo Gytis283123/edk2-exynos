@@ -73,42 +73,24 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"A54x ESP",          0x80751000, 0x004AF000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"UEFI Stack",        0x80C00000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
     {"CPU Vectors",       0x80C40000, 0x00010000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsCode, WRITE_BACK},
-    // v13.15/v13.16 (branch linux-payload): the embedded kernel payload is back,
-    // and the single v13.6 heap row is carved around everything A54xLinuxDxe
-    // touches. What has to be Reserved is only what the driver writes to at a
-    // fixed address:
-    //   payload   0x810D0000..0x821D0000  compressed kernel at 0x810D0000
-    //                                    (0x1057968 bytes) and the DTB at
-    //                                    0x82150000 (0x6C13C) - both below the
-    //                                    BootShim copy at 0x82140000
-    //   unpack    0x8C000000..0x8E500000  KERNEL_RAW_BASE, fixed in
-    //                                    A54xLinuxDxe.c, 37 MB
-    // and everything the allocator hands out stays Conventional:
-    //   PrePi pool 0x821D0000..0x8C000000 PcdUefiMemPoolBase/Size = Split B +
-    //                                    Linux RAM. The pool must hold the
-    //                                    decompressed FVMAIN (5.46 MiB) plus the
-    //                                    PrePi HOB list and 256 KB stack, and it
-    //                                    is the only memory that exists before
-    //                                    DxeCore runs, so it is placed here,
-    //                                    above the payload, not at 0x80C50000
-    //   heap A    0x80C50000..0x810D0000  4.5 MiB of DXE pages
-    //   heap C    0x8E500000..0x90000000  27 MiB of DXE pages
-    // Total ~189 MiB, and it still stops at 0x90000000 (HLOS 1 / ECT).
-    // HLOS 2 stays Reserved: it carries s2mpu_table@0xC1800000 and
-    // seclog@0xC3000000, and making it Conventional is what broke v13.7-13.13.
-    {"HLOS 0 Split A",    0x80C50000, 0x00480000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"Linux Payload",     0x810D0000, 0x01100000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-    {"HLOS 0 Split B",    0x821D0000, 0x05E30000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"Linux RAM",         0x88000000, 0x04000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"Unpack Buffer",     0x8C000000, 0x02500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
-    {"HLOS 0 Split C",    0x8E500000, 0x01B00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    // v13.14: back to the v13.6 row set - ONE 243.7 MiB heap that ends
+    // exactly at 0x90000000 (HLOS 1 / ECT). The five Linux-payload rows added
+    // in v13.8 (Linux Payload, HLOS 0 Gap, Linux RAM, Unpack Buffer,
+    // Linux RAM 2) and the 4.5 MiB heap they forced are the only memory-map
+    // difference between the v13.6 build whose shell rendered and every build
+    // since, so they are out until the LCD proves otherwise. Restoring the
+    // heap also restores the DXE pool the graphics console and FAT drivers
+    // had in v13.6 - with 4.5 MiB the shell's own allocations had nowhere to
+    // go but the pool above 3 GiB (see HLOS 2 below).
+    {"HLOS 0 Split",      0x80C50000, 0x0F3B0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
     // span Conventional (= free for the DXE allocator) and that is where the
     // stock DTS puts seclog@0xC3000000 and s2mpu_table@0xC1800000 - a pool
     // allocation landing there is an S2MPU/TZ write from the AP. With the
-    // v13.15 briefly made it Conventional again; the pool is now placed above
-    // the payload instead, so this span never needs to be handed out.
+    // v13.8+ heap cut to 4.5 MiB the console and FAT drivers had to grow into
+    // this span, which is the one difference that appeared in the same build
+    // as the "white lines" screen and stayed in every build since.
     {"HLOS 2",            0xC0000000, 0x31000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"HLOS 2b",           0xF1000000, 0x09200000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
     {"Display Reserved",  0xFA200000, 0x02000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
