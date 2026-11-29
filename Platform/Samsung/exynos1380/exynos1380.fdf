@@ -172,12 +172,12 @@ READ_LOCK_STATUS   = TRUE
   # waits for EndOfDxe and then starts the stock Linux Image embedded in
   # the payload at RVA 0x2200000 with the device tree at RVA 0x4690000.
   #
-  # v13.14: out. A54xLinuxDxe is the other half of the v13.6 -> v13.7
-  # delta and it is the only component that was added to the dispatch set, so
-  # it stays out until the shell renders again. Its source, the ESP "LNX1"
-  # mode word and the payload layout are all still here; re-adding it is one
-  # line plus the two --file arguments in the packaging script.
-  # INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
+  # v13.21: back in, inert. v13.18 proved that merely carrying this module
+  # changes nothing (it booted to the shell with the driver in the FV and the
+  # kernel absent), so it ships with the minimal carve to keep the next step
+  # one ESP byte away. In shell mode (mode word 0) it prints one line and
+  # returns without touching memory or the panel.
+  INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf

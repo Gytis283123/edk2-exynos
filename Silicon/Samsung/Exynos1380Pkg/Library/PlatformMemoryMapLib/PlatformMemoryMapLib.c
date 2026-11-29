@@ -73,16 +73,30 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"A54x ESP",          0x80751000, 0x004AF000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"UEFI Stack",        0x80C00000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
     {"CPU Vectors",       0x80C40000, 0x00010000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsCode, WRITE_BACK},
-    // v13.14: back to the v13.6 row set - ONE 243.7 MiB heap that ends
-    // exactly at 0x90000000 (HLOS 1 / ECT). The five Linux-payload rows added
-    // in v13.8 (Linux Payload, HLOS 0 Gap, Linux RAM, Unpack Buffer,
-    // Linux RAM 2) and the 4.5 MiB heap they forced are the only memory-map
-    // difference between the v13.6 build whose shell rendered and every build
-    // since, so they are out until the LCD proves otherwise. Restoring the
-    // heap also restores the DXE pool the graphics console and FAT drivers
-    // had in v13.6 - with 4.5 MiB the shell's own allocations had nowhere to
-    // go but the pool above 3 GiB (see HLOS 2 below).
-    {"HLOS 0 Split",      0x80C50000, 0x0F3B0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    // v13.21 (branch linux-payload): v13.20 proved the pool itself can move -
+    // it booted to the shell with 0x821D0000 + 0x09E30000 - so the 17-row
+    // carve of v13.15..v13.17, and nothing else, is what broke those builds.
+    // This is the smallest possible version of it: ONE reserved hole for the
+    // kernel payload, with the heap starting above it instead of being split
+    // in five places.
+    //
+    //   heap A   0x80C50000..0x810D0000   4.5 MiB of DXE pages (as v13.14)
+    //   payload  0x810D0000..0x821D0000   kernel 0x1057968 B at the row start,
+    //                                     DTB at 0x82150000 (0x6C13C B)
+    //   heap B   0x821D0000..0x90000000   222.2 MiB of DXE pages
+    //   PrePi    0x82300000..0x90000000   PcdUefiMemPoolBase/Size, above the
+    //                                     payload, so the FVMAIN PrePi unpacks
+    //                                     from the pool base cannot land on
+    //                                     the kernel. Heap B still ends
+    //                                     exactly at 0x90000000 (HLOS 1).
+    //
+    // The 17-row map also carved a Conventional "Linux RAM" 0x88000000.. and
+    // put a Reserved "Unpack Buffer" on top of the PrePi stack; neither is
+    // here. A54xLinuxDxe is back in the FV but still inert in shell mode, so
+    // this build ends in the shell whatever happens after the map is built.
+    {"HLOS 0 Split A",    0x80C50000, 0x00480000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"Linux Payload",     0x810D0000, 0x01100000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    {"HLOS 0 Split B",    0x821D0000, 0x0DE30000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
     // span Conventional (= free for the DXE allocator) and that is where the
