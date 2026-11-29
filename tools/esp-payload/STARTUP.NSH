@@ -1,6 +1,6 @@
 @echo -off
 cls
-echo A54X UEFI Shell - v13.22
+echo A54X UEFI Shell - v13.23
 echo ===========================
 echo
 echo If you can read this whole line, the panel is fine.
@@ -15,4 +15,4 @@ else
 endif
 echo
 echo No input device yet: everything above ran by itself.
-echo v13.22: mode LNX1 - firmware hands the machine to the kernel.
+echo v13.23: mode LNX1 - firmware hands the machine to the kernel.

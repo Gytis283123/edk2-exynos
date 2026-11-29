@@ -67,6 +67,32 @@
   that starts the kernel ends on an unreadable field of vertical stripes,
   and one image should be able to produce both screens without a rebuild.
 
+  v13.23: two changes, both from the v13.22 photo (a plain shell, no
+  orange, no blue).
+
+  1. The EndOfDxe group GUID was a hand-typed literal whose last six bytes
+     were wrong, so CreateEventEx registered on a group nothing signals and
+     this driver was dispatched into silence at every boot since v13.18. It
+     now uses gEfiEndOfDxeEventGroupGuid from MdePkg.
+
+  2. The panel is the report, not the console. The platform signals EndOfDxe
+     at the top of PlatformBootManagerBeforeConsole, before BDS connects the
+     consoles, so gST->ConOut is still the dummy console and every Print
+     below may go nowhere. Each step therefore paints the whole panel with a
+     colour that survives whether or not a single character was rendered:
+
+       black   callback entered, console and GOP reported
+       blue    display works, five bars drawn
+       purple  the sboot DTB at 0x82150000 has the FDT magic
+       cyan    Tiano header parsed: KernelSize / ScratchSize are known
+       pink    the unpack buffer and the scratch pool were allocated
+       green   the kernel unpacked: MZ, "ARMd" and a sane image_size
+       yellow  the FDT table is installed and LoadImage returned
+       red     StartImage returned - the kernel did not keep the machine
+
+     A stall names itself: the colour on the panel is the last step that
+     succeeded, and the step after it is the one to look at.
+
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -79,6 +105,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDecompressLib.h>
 #include <Library/UefiLib.h>
+#include <Guid/EventGroup.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/LoadedImage.h>
 
@@ -119,10 +146,12 @@
 #define ARM64_IMAGE_MAGIC    0x644D5241U              // "ARMd" at 0x38
 #define FDT_MAGIC            0xD00DFEEDU
 
-STATIC EFI_GUID  mEndOfDxeEventGroupGuid = {
-  0x02ce967a, 0xdd7e, 0x4ffc, { 0x9e, 0xe7, 0x81, 0x0b, 0x5d, 0x7a, 0xba, 0xdb }
-};
-
+// v13.23: this used to be a hand-typed literal ending ...81 0b 5d 7a ba db, which
+// is not the EndOfDxe group. CreateEventEx accepted it, nothing ever signalled
+// that group, and the driver sat in the FV doing nothing at every boot: every
+// handoff build so far reaches the shell because of this one line. The platform
+// signals gEfiEndOfDxeEventGroupGuid (Platform/RenegadePkg PlatformBm.c:486),
+// so use the symbol and let the library own the bytes.
 STATIC EFI_GUID  mFdtTableGuid = {
   0xb1b621d5, 0xf19c, 0x41a5, { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 }
 };
@@ -460,7 +489,7 @@ A54xLinuxStart (
   UINT32                      ImageSize;
   UINTN                       Pages;
   UINT32                      EspMode;
-  // v13.22: CHAR8, not CHAR16. LoadOptions is a byte string to the arm64 stub
+  // v13.23: CHAR8, not CHAR16. LoadOptions is a byte string to the arm64 stub
   // (it appends it to /chosen/bootargs verbatim), so a UCS-2 literal would
   // reach the kernel as "c\0o\0n\0..." and parse as garbage.
   CHAR8                       CmdLine[] =
@@ -477,7 +506,7 @@ A54xLinuxStart (
 
   gBS->CloseEvent (Event);
 
-  // v13.22 (branch linux-payload): the handoff. v13.19 and v13.20 cleared the
+  // v13.23 (branch linux-payload): the handoff. v13.19 and v13.20 cleared the
   // payload and this module as suspects, v13.21 cleared the minimal carve, so
   // the boot is finally allowed to run past the point the panel could never
   // describe:
@@ -504,11 +533,11 @@ A54xLinuxStart (
   EspMode = *(volatile UINT32 *)(UINTN)(ESP_HEADER_BASE + ESP_MODE_OFFSET);
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.22: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.23: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
-    // v13.22 insurance: the mode-word gate has never been exercised on this
+    // v13.23 insurance: the mode-word gate has never been exercised on this
     // device, so leave a mark on this path too. Six seconds of dark orange and
     // the word that was read means the module IS dispatched and the word is not
     // LNX1; a boot that goes straight from the logo to the shell means the
@@ -519,14 +548,14 @@ A54xLinuxStart (
     }
 
     Print (
-           L"A54xLinuxDxe v13.22: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.23: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     HoldFor (6);
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.22: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.23: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -538,7 +567,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.22 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.23 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -562,7 +591,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.22 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.23 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
@@ -577,6 +606,10 @@ A54xLinuxStart (
     Print (L"linux: no dtb magic at 0x%lx\r\n", (UINT64)DTB_BASE);
     return;
   }
+
+  // The colour ladder from the header comment: each fill is the status the
+  // photo carries, because the console at EndOfDxe is the dummy one.
+  PaintScreen (0x70, 0x00, 0xB0);   // purple: DTB magic ok
 
   KernelSize  = 0;
   ScratchSize = 0;
@@ -597,7 +630,9 @@ A54xLinuxStart (
     return;
   }
 
-  // v13.22: AllocatePages instead of the fixed 0x8C000000 that the 17-row
+  PaintScreen (0x00, 0xA0, 0xC0);   // cyan: KernelSize and ScratchSize known
+
+  // v13.23: AllocatePages instead of the fixed 0x8C000000 that the 17-row
   // carve used to reserve. This buffer only has to hold the Image until
   // LoadImage has copied it into its own 0x2700000-byte allocation, so 4 KiB
   // alignment is enough: the arm64 stub relocates itself when it is not 2 MiB
@@ -628,6 +663,8 @@ A54xLinuxStart (
     }
   }
 
+  PaintScreen (0xC0, 0x00, 0x80);   // pink: unpack buffer and scratch allocated
+
   // 3 arguments: source, destination, scratch. There is no size argument at
   // all - Tiano's header carries the uncompressed size, GetInfo() already
   // handed it to us, and the destination below is at least that big.
@@ -655,6 +692,8 @@ A54xLinuxStart (
   if (ImageSize != 0x2700000) {
     Print (L"linux: image_size 0x%x, expected 0x2700000\r\n", (UINTN)ImageSize);
   }
+
+  PaintScreen (0x00, 0xC0, 0x00);   // green: unpacked kernel looks like an arm64 Image
 
   Status = gBS->InstallConfigurationTable (&mFdtTableGuid, (VOID *)(UINTN)DTB_BASE);
   Print (L"linux: fdt table %r\r\n", Status);
@@ -722,7 +761,7 @@ A54xLinuxDxeEntry (
                   TPL_CALLBACK,
                   A54xLinuxStart,
                   NULL,
-                  &mEndOfDxeEventGroupGuid,
+                  &gEfiEndOfDxeEventGroupGuid,
                   &Event
                   );
   if (EFI_ERROR (Status)) {
