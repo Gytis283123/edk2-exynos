@@ -74,8 +74,8 @@
   gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x80C00000      # UEFI Stack
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
 
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x80C50000         # DXE Heap base address
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x0F3B0000         # UefiMemorySize, DXE heap size
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x821D0000         # DXE Heap base address
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x09E30000         # UefiMemorySize, DXE heap size
                                                               # v13.14: back to the v13.6 size.
                                                               # v13.8 had cut this to 0x00480000 so
                                                               # the embedded kernel payload could sit

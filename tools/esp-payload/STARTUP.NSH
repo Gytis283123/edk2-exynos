@@ -1,6 +1,6 @@
 @echo -off
 cls
-echo A54X UEFI Shell - v13.19
+echo A54X UEFI Shell - v13.20
 echo ===========================
 echo
 echo If you can read this whole line, the panel is fine.
@@ -15,4 +15,4 @@ else
 endif
 echo
 echo No input device yet: everything above ran by itself.
-echo v13.19: v13.14 firmware + kernel in the image, driver out.
+echo v13.20: same as 13.19, pool moved to 0x821D0000.
