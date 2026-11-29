@@ -74,19 +74,23 @@
   gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x80C00000      # UEFI Stack
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
 
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x80C50000         # DXE Heap base address
-  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x00480000         # UefiMemorySize, DXE heap size
-                                                              # v13.15 (branch linux-payload): 4.5 MiB, the size the payload
-                                                              # forces. PrePi takes its stack from the TOP of this span
-                                                              # (StackBase = UefiMemoryBase + UefiMemorySize - StackSize),
-                                                              # i.e. 0x81090000..0x810D0000, ending exactly at the embedded
-                                                              # kernel at 0x810D0000. It MUST equal the "HLOS 0 Split A" row
-                                                              # in PlatformMemoryMapLib.c.
-                                                              # This is NOT the pool any more: that row is only one of three
-                                                              # Conventional spans now (4.5 + 94 + 27 MiB, ~189 MiB total, plus
-                                                              # the 64 MiB LoadImage row), all ending at 0x90000000. v13.8 cut
-                                                              # the SINGLE 243.7 MiB row to 4.5 MiB and starved DXE; that mistake
-                                                              # is not repeated here.
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolBase|0x821D0000         # DXE Heap base address
+  gSamsungTokenSpaceGuid.PcdUefiMemPoolSize|0x09E30000         # UefiMemorySize, DXE heap size
+                                                               # v13.16 (branch linux-payload): the pool moved ABOVE the
+                                                               # embedded payload, because v13.15 put it at 0x80C50000
+                                                               # and that cannot work. PrePi's heap IS this span: it
+                                                               # builds the HOB list at the base and takes its 256 KB
+                                                               # stack from the TOP
+                                                               # (StackBase = UefiMemoryBase + Size - StackSize), so
+                                                               # v13.15 left only ~4.3 MiB free when DecompressFirstFv
+                                                               # ran, while the decompressed FVMAIN is 5,457,408 bytes
+                                                               # (0x534600, 99% full). AllocateAlignedPages fails,
+                                                               # FfsProcessFvFile returns EFI_OUT_OF_RESOURCES and PrePi
+                                                               # stops there: no DXE, no console, no shell.
+                                                               # 0x821D0000..0x8C000000 is Split B + Linux RAM, one
+                                                               # contiguous Conventional run of 0x9E30000 (158.2 MiB);
+                                                               # the same 256 KB stack now lands at 0x8BFC0000 and stops
+                                                               # exactly at the Reserved unpack buffer at 0x8C000000.
 
   # Frame buffer: A54 5G panel is 1080x2340. S-Boot scans out the splash
   # from a buffer the DPU fetches without IOMMU translation, so the fb
