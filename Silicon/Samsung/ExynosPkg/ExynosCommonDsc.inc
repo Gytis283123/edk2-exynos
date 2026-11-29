@@ -80,7 +80,17 @@
   gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000000
 !else
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x2f
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800fee0f
+  # v13.13: this was 0x800fee0f - every driver's chatter - and DebugLib on
+  # this port writes through FrameBufferSerialPortLib, i.e. straight into the
+  # panel: 5x12 glyphs, 180 columns, ~195 lines, wrapping over the top and
+  # painting on top of whatever the shell console just drew. As soon as the
+  # embedded FAT volume existed (v13.5) EnhancedFatDxe and PartitionDxe logged
+  # hundreds of lines during the shell's disk scan, so the readable v13.4
+  # screen became a wall of dense white-on-black text that photographs as
+  # vertical stripes. Errors only now: ASSERTs print at ERROR level, so a
+  # failed boot still leaves its message on the panel, and the shell screen
+  # stays clean.
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000000
 !endif
 # Use 0x807B55FF to enable all debug messages
   gEfiMdePkgTokenSpaceGuid.PcdReportStatusCodePropertyMask|0x06
@@ -496,6 +506,8 @@
   MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
   FatPkg/EnhancedFatDxe/Fat.inf
+  Silicon/Samsung/Exynos1380Pkg/Drivers/A54xEspDxe/A54xEspDxe.inf
+  Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
   MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
   MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
 
@@ -516,6 +528,10 @@
 
   # Simple framebuffer
   Silicon/Samsung/ExynosPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+
+  # DXE heartbeat on the panel (green band + 250 ms columns). Without a UART
+  # this is the only way to tell "DXE dispatched a driver" from "DXE hung".
+  Silicon/Samsung/Exynos1380Pkg/Drivers/BootStageDxe/BootStageDxe.inf
 
   # Keypad
   Silicon/Samsung/ExynosPkg/Drivers/KeypadDxe/KeypadDxe.inf

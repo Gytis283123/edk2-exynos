@@ -67,5 +67,7 @@
   gexynos1380PkgTokenSpaceGuid.PcdFbUnlockAddress
   gexynos1380PkgTokenSpaceGuid.PcdFbUnlockValue
   gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint
+  gexynos1380PkgTokenSpaceGuid.PcdEnableFbProbe
+  gexynos1380PkgTokenSpaceGuid.PcdEnableS2mpuGrant
   gexynos1380PkgTokenSpaceGuid.PcdDumpFdtOnUart
   gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore

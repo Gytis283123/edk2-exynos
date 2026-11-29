@@ -18,7 +18,9 @@ EarlyExceptionHandler (
   IN UINT64  Elr,
   IN UINT64  Esr,
   IN UINT64  Far,
-  IN UINT64  Spsr
+  IN UINT64  Spsr,
+  IN UINT64  Lr,
+  IN UINT64  Sp
   );
 
 // Bounded UART hex dump ("xxxxxxxx: 16 bytes per line"), usable with the

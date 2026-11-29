@@ -84,4 +84,10 @@ typedef struct {
     }                                                                          \
   }
 
+UINT64
+EFIAPI
+PlatformGetFvBase (
+  VOID
+  );
+
 #endif // __PLATFORM_HOB_INTERNAL_H

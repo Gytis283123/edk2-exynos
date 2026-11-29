@@ -16,9 +16,12 @@
   GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT
 
 [PcdsFixedAtBuild.common]
-  gSamsungTokenSpaceGuid.PcdMipiFrameBufferWidth|1080
-  gSamsungTokenSpaceGuid.PcdMipiFrameBufferHeight|2340
-
+  # v12.9: geometry is NOT set here any more. The panel scans out in landscape
+  # (2340 x 1080, "decon-0: 2340 x 1080" in the stock kernel log). This file is
+  # the active platform and its 1080x2340 override silently beat the value in
+  # exynos1380.dsc, so every framebuffer write used a 1080-pixel stride on a
+  # 2340-pixel-wide scanout: text and bands appeared rotated, wrapped and
+  # squeezed into a strip. One definition only, in exynos1380.dsc.
   # Simple Init
   gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|420
 

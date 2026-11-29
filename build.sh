@@ -118,7 +118,12 @@ function _build(){
 	echo "Building BootShim"
 	pushd "${ROOTDIR}/tools/BootShim"
 	rm -f BootShim.bin BootShim.elf BootShim.Dualboot.bin BootShim.Dualboot.elf
-	make UEFI_BASE=${FD_BASE} UEFI_SIZE=${FD_SIZE}
+	# CROSS_COMPILE travels on the command line, not only in the environment:
+	# a command-line assignment always reaches make, while an exported one is
+	# dropped by some Windows make/shell combinations - the Makefile then falls
+	# back to aarch64-linux-gnu- and dies with "No such file or directory".
+	make CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}" \
+	     UEFI_BASE=${FD_BASE} UEFI_SIZE=${FD_SIZE}
 	popd
 
 	_call_hook platform_pre_build||return "$?"

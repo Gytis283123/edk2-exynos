@@ -22,6 +22,32 @@
       so a wrong framebuffer PCD can never garble memory behind our
       back through a debug console.
 
+  Proven on hardware (2026-11-14, bisection builds v7.4/v7.5/v8a):
+
+  4.  A CPU write to the monitor-owned debug RAM (0xFD000000+) resets
+      the phone. v7.4 - no framebuffer access, no HVC, no probe
+      (PcdEnableFbPaint was FALSE) - still reset instantly, and its only
+      device writes were UART SFRs and the "persistent RAM console"
+      mirror at 0xFD010000; the v8a shim-only build carried the same
+      store as its first instruction-level write (its splash paint never
+      executed). Both mirrors are removed since v7.5.
+  5.  The v7.2+ FD copy to 0xA4000000 reset the phone on the copy itself:
+      v7.5 (no mirror anywhere, FD copy as first store, grants gated off
+      reached nothing else) still reset, while v7.1 - the last build whose
+      FD went to 0x90000000 - hung instead, proving the whole PrePi flow
+      is safe. 0xA4000000 is unproven DRAM (the monitor's TZMP2 carveouts
+      have no FDT-recorded addresses); the load region S-Boot wrote
+      itself is proven. Since v7.6 the FD runs in place at 0x800C1000 and
+      nothing is copied. The fb-write kill hypothesis (ungranted write to
+      0xFA200000) remains UNPROVEN either way - v7.1 hung past a paint.
+  6.  The monitor grant HVCs are the remaining reset suspects: v7.6
+      (FD in place, no copy, grants armed, ZERO framebuffer writes,
+      park at the end) still reset instantly, while v7.1 - whose flow
+      contained full-screen fb paints AND the DPU/TZMP2_DPU grants -
+      hung. CHECK_S2MPU_ENABLE (0xC6000121) and/or the SYSTEM(14)
+      grant are first-use FIDs/indices; v7.7 gates all monitor HVCs
+      behind PcdEnableS2mpuGrant (FALSE).
+
 **/
 
 #include <Library/PcdLib.h>
@@ -58,6 +84,18 @@
 // solid black first (a fault becomes visible on the phone without a
 // UART), then prints the fault context on the debug UART, then halts
 // (never returns).
+//
+// Boot-stage bars painted by PlatformInitialize (see the comment there).
+// Each bar is 36 px tall, 14 px apart, starting at the top of the panel.
+//
+#define STAGE_BAR_H  36
+#define STAGE0_Y     0
+#define STAGE1_Y     (1 * (STAGE_BAR_H + 14))
+#define STAGE2_Y     (2 * (STAGE_BAR_H + 14))
+#define STAGE3_Y     (3 * (STAGE_BAR_H + 14))
+#define STAGE4_Y     (4 * (STAGE_BAR_H + 14))
+#define STAGE5_Y     (5 * (STAGE_BAR_H + 14))
+
 STATIC volatile BOOLEAN mInExceptionHandler = FALSE;
 
 VOID
@@ -65,7 +103,9 @@ EarlyExceptionHandler (
   IN UINT64  Elr,
   IN UINT64  Esr,
   IN UINT64  Far,
-  IN UINT64  Spsr
+  IN UINT64  Spsr,
+  IN UINT64  Lr,
+  IN UINT64  Sp
   )
 {
   CHAR8  Line[192];
@@ -78,13 +118,49 @@ EarlyExceptionHandler (
   // recursing.
   if (!mInExceptionHandler) {
     mInExceptionHandler = TRUE;
-    DebugScreenFill (DEBUG_SCREEN_COLOR_BLACK);
-    DebugScreenText (16, 16,  "ELR:", DEBUG_SCREEN_COLOR_WHITE);
-    DebugScreenHex64 (112, 16, Elr, DEBUG_SCREEN_COLOR_WHITE);
-    DebugScreenText (16, 64,  "ESR:", DEBUG_SCREEN_COLOR_WHITE);
-    DebugScreenHex64 (112, 64, Esr, DEBUG_SCREEN_COLOR_WHITE);
-    DebugScreenText (16, 112, "FAR:", DEBUG_SCREEN_COLOR_WHITE);
-    DebugScreenHex64 (112, 112, Far, DEBUG_SCREEN_COLOR_WHITE);
+    // Do NOT clear the screen any more: whatever PrePi/SXE painted before the
+    // fault is evidence (white = PrePi finished, green band = DXE dispatched
+    // a driver). Just stamp a red banner and print the fault context below it.
+    // Blue banner on top (0x000000FF is blue in the panel's BGR order) and a
+    // BLACK backing panel for the text: the previous build printed white text
+    // straight onto the white PrePi screen, which is why the report was
+    // invisible and only the banner showed up.
+    DebugScreenBar (0, 56, 0x000000FFu);
+    DebugScreenBar (76, 372, 0x00000000u);         // black backing panel
+    // ELR says WHERE it faulted, LR says WHO called it. LR is what turns a
+    // wild function pointer into a traceable call site, so it is printed
+    // right under ELR. The sec_debug "mailbox" lines are gone: writes into
+    // that region are dropped by the S2MPU, so those words were pure DRAM
+    // garbage and told us nothing.
+    DebugScreenText (24, 96,  "ELR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 96,  Elr, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 152, "LR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 152, Lr, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 208, "SP:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 208, Sp, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 264, "ESR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 264, Esr, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 320, "FAR:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 320, Far, DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 376, "SPSR", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 376, Spsr, DEBUG_SCREEN_COLOR_WHITE);
+    //
+    // v13.3: the four words at the faulting SP are the callee-saved prologue
+    // of the frame that took the abort (stp x29, x30, [sp, #-N]!). The pair at
+    // [sp] is the CALLER's frame pointer + return address, which is what names
+    // the print/DXE call site behind a formatter fault. Reads stay inside the
+    // stack, so they cannot fault again.
+    //
+    DebugScreenBar (416, 232, 0x00000000u);
+    DebugScreenText (24, 432, "S0:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 432, ((UINT64 *)(UINTN)Sp)[0], DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 488, "S8:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 488, ((UINT64 *)(UINTN)Sp)[1], DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 544, "S16:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 544, ((UINT64 *)(UINTN)Sp)[2], DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenText (24, 600, "S24:", DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenHex64 (200, 600, ((UINT64 *)(UINTN)Sp)[3], DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenKick ();
     mInExceptionHandler = FALSE;
   }
 
@@ -215,32 +291,35 @@ UartHexDump (
 }
 
 //
-// Monitor-side S2MPU grant. On this S2MPU generation (v1.2) region
-// permissions are owned by the secure monitor; the kernel grants access
-// through exynos_s2mpu_set_stage2_ap(), which wraps
+// Raw HVC to the Samsung H-Arx monitor. x0 = FID, x1..x4 = args,
+// x0 = result. HVC_OK is 0, HVC_UNK is -1; a monitor that does not know
+// the FID returns an error rather than faulting, so this is safe to call
+// before any framebuffer access.
 //
-//   exynos_hvc(HVC_FID_SET_S2MPU, subsys_idx, base, size, ap)
-//
-// with HVC_FID_SET_S2MPU = 0xC6000100 and ap = 0 (none) / 1 (RO) /
-// 2 (WO) / 3 (RW). subsys_idx indexes the s5e8835 DTS s2mpu
-// subsystem-names list: "DPU" = 11, "TZMP2_DPU" = 17. Samsung routes
-// HVC to the monitor (the kernel issues these from EL1), so the same
-// call works from our EL2 handoff. Returns x0: 0 = HVC_OK.
+// There is no monitor FID that "unlocks" the framebuffer on this
+// generation: region permissions live in S2MPU and the monitor rewrites
+// them through HVC_FID_SET_S2MPU (0xC6000100), which the kernel wraps as
+// exynos_s2mpu_set_stage2_ap(subsystem, base, size, ap). args are
+// (subsys_idx, base, size, ap) with ap = 0 (none) / 1 (RO) / 2 (WO) /
+// 3 (RW). subsys_idx indexes the s5e8835 DTS s2mpu subsystem-names list.
+// The kernel issues this from EL1; the same call works from our EL2
+// handoff. Returns x0: 0 = OK.
 //
 STATIC
 UINT64
-S2mpuHvcGrant (
-  IN UINT64  SubsysIdx,
-  IN UINT64  Base,
-  IN UINT64  Size,
-  IN UINT64  Ap
+ExynosHvc (
+  IN UINT64  Fid,
+  IN UINT64  Arg1,
+  IN UINT64  Arg2,
+  IN UINT64  Arg3,
+  IN UINT64  Arg4
   )
 {
-  register UINT64 x0 __asm__ ("x0") = 0xC6000100ULL;
-  register UINT64 x1 __asm__ ("x1") = SubsysIdx;
-  register UINT64 x2 __asm__ ("x2") = Base;
-  register UINT64 x3 __asm__ ("x3") = Size;
-  register UINT64 x4 __asm__ ("x4") = Ap;
+  register UINT64 x0 __asm__ ("x0") = Fid;
+  register UINT64 x1 __asm__ ("x1") = Arg1;
+  register UINT64 x2 __asm__ ("x2") = Arg2;
+  register UINT64 x3 __asm__ ("x3") = Arg3;
+  register UINT64 x4 __asm__ ("x4") = Arg4;
 
   __asm__ volatile (
     "hvc #0"
@@ -251,111 +330,317 @@ S2mpuHvcGrant (
   return x0;
 }
 
-//
-// Grant the CPU RW on the splash framebuffer region through the monitor
-// for both DPU-related subsystems, and report the return codes. A
-// rejected grant returns an error code (no fault), so this is safe to
-// attempt before the writability probe.
-//
+#define HVC_FID_SET_S2MPU              0xC6000100ULL
+#define HVC_FID_CHECK_S2MPU_ENABLE     0xC6000121ULL
+// v8.5: the kernel's own per-domain S2MPU backup/restore (exynos-s2mpu.c:
+// exynos_pd_backup/restore_s2mpu). arg1 0=backup, 1=restore; arg2 = the
+// subsystem index. RESTORE re-applies the monitor's SAVED permission
+// state for the domain - if the last saved DPU state is the kernel's own
+// (fb granted), this alone makes the splash buffer CPU-writable.
+#define HVC_FID_BACKUP_RESTORE_S2MPU   0xC6000108ULL
+#define PD_S2MPU_RESTORE               1ULL
+
+// s5e8835 s2mpu subsystem-names indices (kernel-ref/s5e8835.dts):
+// 11 = "DPU", 14 = "SYSTEM", 17 = "TZMP2_DPU".
+#define S2MPU_SUBSYS_DPU        11
+#define S2MPU_SUBSYS_SYSTEM     14
+#define S2MPU_SUBSYS_TZMP2_DPU  17
+
+STATIC UINT64  mS2mpuEnable;
+STATIC UINT64  mRestoreDpu;
+STATIC UINT64  mRestoreTzmp2Dpu;
+STATIC UINT64  mGrantDpu;
+STATIC UINT64  mGrantSystem;
+STATIC UINT64  mGrantTzmp2Dpu;
+STATIC INT32   mProbeResult = -1;   // -1 not attempted, 1 passed, 0 failed
+STATIC INT32   mPaintDone = 0;
+
+STATIC CONST CHAR8  mNoGrantMessage[] =
+  "PrePi: no S2MPU grant for the fb - skipping all framebuffer "
+  "access (no paint, no on-screen digits)\r\n";
+
+STATIC CONST CHAR8  mProbeFailedMessage[] =
+  "PrePi: fb probe read back wrong value - framebuffer not writable, "
+  "leaving it untouched\r\n";
+
+STATIC CONST CHAR8  mProbeOkMessage[] =
+  "PrePi: fb probe OK - framebuffer is CPU-writable\r\n";
+
+STATIC CONST CHAR8  mS2mpuOffMessage[] =
+  "PrePi: S2MPU reports no enabled instances - fb is already "
+  "CPU-writable\r\n";
+
+STATIC CONST CHAR8  mFbDisabledMessage[] =
+  "PrePi: fb support disabled by PcdEnableFbPaint - headless boot, "
+  "no S2MPU HVC and no framebuffer access\r\n";
+
+STATIC CONST CHAR8  mProbeDisabledMessage[] =
+  "PrePi: fb probe/paint disabled by PcdEnableFbProbe - grants ran, "
+  "no framebuffer write in this build\r\n";
+
+STATIC CONST CHAR8  mNoHvcMessage[] =
+  "PrePi: S2MPU grants disabled by PcdEnableS2mpuGrant - painting "
+  "directly (v7.1 proved the splash buffer CPU-writable at handoff)\r\n";
+
 STATIC
 VOID
+S2mpuPrintResults (
+  VOID
+  )
+{
+  CHAR8  Line[192];
+
+  AsciiSPrint (
+    Line, sizeof (Line),
+    "PrePi: S2MPU bitmap=%lx restore DPU=%lx TZMP2=%lx grants DPU=%lx "
+    "SYSTEM=%lx TZMP2=%lx (0=OK, -1=unknown FID)\r\n",
+    mS2mpuEnable, mRestoreDpu, mRestoreTzmp2Dpu,
+    mGrantDpu, mGrantSystem, mGrantTzmp2Dpu);
+  SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+}
+
+//
+// Ask the monitor for CPU (AP) read/write on the Display Reserved region
+// for every DPU-related subsystem. On this S2MPU generation the region
+// permissions are owned by H-Arx, and the kernel gets them through the
+// same HVC (see exynos_s2mpu_set_stage2_ap). This MUST run before the
+// first framebuffer write: an ungranted write is not a CPU fault that
+// our vectors could catch, it is a monitor-generated clean reset.
+//
+// Returns TRUE when the S2MPU is inactive (nothing to grant) or when at
+// least one grant was accepted, AND a single word written to the buffer
+// read back unchanged.
+//
+STATIC
+BOOLEAN
 FbHvcUnlock (
   VOID
   )
 {
-  UINT64 RetDpu;
-  UINT64 RetTzDpu;
-  UINT64 Base = (UINT64)FixedPcdGet32 (PcdMipiFrameBufferAddress);
-  UINT64 Size = 0x02000000;   // Display Reserved region (32 MB)
-  CHAR8  Line[128];
+  UINT64          Base = (UINT64)FixedPcdGet32 (PcdMipiFrameBufferAddress);
+  UINT64          Size = 0x02000000;   // Display Reserved region (32 MB)
+  volatile UINT32 *Fb  = (volatile UINT32 *)(UINTN)Base;
+  UINT32          Probe;
 
-  RetDpu   = S2mpuHvcGrant (11, Base, Size, 3);   // "DPU"
-  RetTzDpu = S2mpuHvcGrant (17, Base, Size, 3);   // "TZMP2_DPU"
+  //
+  // CHECK_S2MPU_ENABLE arg1=0 returns a bitmap of the instances whose
+  // S2MPU is currently enabled (arg1=1 returns the "not initialised yet"
+  // set, see exynos_s2mpu_enable_test). 0 therefore means no S2MPU is
+  // filtering CPU accesses at all; -1 means the monitor does not know the
+  // FID, in which case the grants below are still worth trying.
+  //
+  mS2mpuEnable = ExynosHvc (HVC_FID_CHECK_S2MPU_ENABLE, 0, 0, 0, 0);
 
-  AsciiSPrint (
-    Line, sizeof (Line),
-    "PrePi: HVC SET_S2MPU DPU=%lx TZMP2_DPU=%lx (0=OK)\r\n",
-    RetDpu, RetTzDpu);
-  SerialPortWrite ((UINT8 *)Line, AsciiStrLen (Line));
+  if (mS2mpuEnable == 0) {
+    SerialPortWrite ((UINT8 *)mS2mpuOffMessage, AsciiStrLen (mS2mpuOffMessage));
+  }
+
+  // v8.5: re-apply the monitor's SAVED permission state for the display
+  // domains before granting. The kernel uses this exact call across
+  // power transitions; the saved state is whatever was last backed up.
+  mRestoreDpu      = ExynosHvc (HVC_FID_BACKUP_RESTORE_S2MPU,
+                                PD_S2MPU_RESTORE, S2MPU_SUBSYS_DPU, 0, 0);
+  mRestoreTzmp2Dpu = ExynosHvc (HVC_FID_BACKUP_RESTORE_S2MPU,
+                                PD_S2MPU_RESTORE, S2MPU_SUBSYS_TZMP2_DPU,
+                                0, 0);
+
+  // v8.8: the monitor's SET_S2MPU validates the grant SIZE against
+  // {4KB, 64KB, 2MB} (harx 0x14008878: cmp x23, #0x10<<12 / #0x200<<12 /
+  // #1<<12, else -> error 0x140089a0). Our old 32 MB single grant was
+  // rejected by that check every time. The fb (9.65 MB) is granted as
+  // five consecutive 2 MB chunks, per subsystem.
+  // v9.0: SYSTEM(14) gets the same chunked treatment - it was the last
+  // 32 MB caller and therefore the last guaranteed rejection (besides
+  // being the v7.6 reset suspect, it never once returned OK).
+  mGrantDpu      = 0;
+  mGrantTzmp2Dpu = 0;
+  mGrantSystem   = 0;
+  for (UINTN Chunk = 0; Chunk < 5; Chunk++) {
+    UINT64 ChunkBase = Base + (UINT64)Chunk * 0x200000ULL;
+    UINT64 RetD = ExynosHvc (HVC_FID_SET_S2MPU, S2MPU_SUBSYS_DPU,
+                             ChunkBase, 0x200000ULL, 3);
+    UINT64 RetT = ExynosHvc (HVC_FID_SET_S2MPU, S2MPU_SUBSYS_TZMP2_DPU,
+                             ChunkBase, 0x200000ULL, 3);
+    UINT64 RetS = ExynosHvc (HVC_FID_SET_S2MPU, S2MPU_SUBSYS_SYSTEM,
+                             ChunkBase, 0x200000ULL, 3);
+    if (RetD != 0) {
+      mGrantDpu = RetD;
+    }
+    if (RetT != 0) {
+      mGrantTzmp2Dpu = RetT;
+    }
+    if (RetS != 0) {
+      mGrantSystem = RetS;
+    }
+  }
+
+  S2mpuPrintResults ();
+
+  // v7.6: the grants above are the experiment. The probe and the paint
+  // stay behind PcdEnableFbProbe (FALSE in this build) so a reset here
+  // can only come from the HVCs themselves - never from a fb write.
+  if (!FixedPcdGetBool (PcdEnableFbProbe)) {
+    SerialPortWrite ((UINT8 *)mProbeDisabledMessage,
+                     AsciiStrLen (mProbeDisabledMessage));
+    return FALSE;
+  }
+
+  // v8.9: the probe is UNCONDITIONAL. The monitor's SET_S2MPU writes the
+  // granule table BEFORE its size-class check rejects non-{4K,64K,2M}
+  // sizes, so a rejected call may still have taken effect - and the
+  // v8.7 direct paint showed this boot class drops fb writes SILENTLY
+  // (no reset), so a probe here is safe: worst case it reads back the
+  // old pixel and we park headless.
+  //
+  // v9.0: this is the first build that actually RUNS the corrected grant
+  // set on the phone - v8.8/v8.9 carried the 2 MB chunks in source but
+  // the PCD gates stayed off (PcdEnableS2mpuGrant/PcdEnableFbProbe were
+  // both FALSE in the .dsc), so the flashed images took the "no HVCs,
+  // paint directly" path and never issued a single monitor call.
+
+  // One-word writability probe before the full paint. A single pixel is
+  // the smallest possible exposure; if the grant was insufficient this
+  // is the only write that can reset the phone instead of 10 MB of them.
+  Probe = Fb[0];
+  Fb[0] = 0x00FFFFFF;
+  if (Fb[0] != 0x00FFFFFF) {
+    Fb[0] = Probe;
+    SerialPortWrite ((UINT8 *)mProbeFailedMessage,
+                     AsciiStrLen (mProbeFailedMessage));
+    mProbeResult = 0;
+    return FALSE;
+  }
+
+  SerialPortWrite ((UINT8 *)mProbeOkMessage, AsciiStrLen (mProbeOkMessage));
+  mProbeResult = 1;
+  return TRUE;
+}
+
+//
+// v8.6/v9.0 observability: report decisions into the sec_debug_next buffer
+// (0x91200000, 2 MB - S-Boot writes its own console there and the next
+// kernel serves it as /proc/last_kmsg). Each call takes the next 4 KiB
+// slot from +0x180000, so several stages can be recorded and read back in
+// one capture. Safe write class: DRAM S-Boot itself wrote this boot
+// (0xFD000000+ is the range that resets the phone - see file header).
+//
+STATIC
+VOID
+ReportRecord (
+  IN CONST CHAR8  *Stage
+  )
+{
+  STATIC UINTN    Slot = 0;
+  CHAR8           Rep[320];
+  INTN            RepLen;
+  volatile UINT8  *Sdn =
+    (volatile UINT8 *)(UINTN)(0x91200000ULL + 0x180000ULL + Slot * 0x1000ULL);
+
+  if (Slot < 15) {
+    Slot++;
+  }
+
+  RepLen = AsciiSPrint (
+    Rep, sizeof (Rep),
+    "\r\nA54XRPT %a bitmap=%lx rstDPU=%lx rstTZ=%lx gDPU=%lx gSYS=%lx "
+    "gTZ=%lx probe=%d paint=%d\r\n",
+    Stage,
+    mS2mpuEnable, mRestoreDpu, mRestoreTzmp2Dpu,
+    mGrantDpu, mGrantSystem, mGrantTzmp2Dpu, mProbeResult, mPaintDone);
+  if (RepLen > 0) {
+    for (INTN i = 0; i < RepLen; i++) {
+      Sdn[i] = (UINT8)Rep[i];
+    }
+  }
 }
 
 VOID PlatformInitialize(VOID)
 {
   ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayDesc;
   EFI_STATUS Status;
+  BOOLEAN    FbUsable;
 
-  // 0. First breath: this line lands in the persistent RAM console
-  //    (0xFD010000, served back as /proc/last_kmsg after the reset).
-  //    Its presence proves the PE entry, the shim, the FD copy and the
-  //    FD jump all worked - before any vectors or framebuffer access.
-  SerialPortWrite ((UINT8 *)"A54X PREPI ENTER, FD copy + jump ok\r\n", 37);
+  // 0a. Take the screen over before anything else. Since v10.3 the panel is
+  //     genuinely ours: the DECON is re-armed after every paint
+  //     (DebugScreenKick), so what we draw is what the panel shows. Each
+  //     stage reached adds one white bar, so a photo reports how far boot
+  //     got:
+  //       0 bars      pre-PrePi (shim), or the framebuffer write faulted
+  //       1..5 bars   that stage inside PlatformInitialize
+  //       all white   PlatformInitialize returned - handoff to DXE happened
+  //       all black   SimpleFbDxe ran in DXE (it clears the screen)
+  //       black+text  the UEFI console is drawing
+  DebugScreenSetAvailable (TRUE);
+  DebugScreenFill (DEBUG_SCREEN_COLOR_BLACK);
+  DebugScreenBar (STAGE0_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
 
-  // 1. Arm the early exception handler FIRST. From here on, any fault
-  //    is visible (the handler blacks the screen out) and reported on
-  //    the UART, and halts instead of resetting the phone.
+  // 0. First breath, UART only. (The v7.3/v7.4 "persistent RAM console"
+  //    mirror at 0xFD010000 is gone - see the file header: v7.4 proved a
+  //    write to the monitor-owned debug RAM resets the phone.) This line
+  //    proves the PE entry, the shim's FV check and the jump all worked
+  //    - before any vectors or framebuffer access. The FD ran in place
+  //    since v7.6; there is no copy step any more.
+  SerialPortWrite ((UINT8 *)"A54X PREPI ENTER, FD in place + jump ok\r\n", 41);
+
+  // 1. Arm the early exception handler FIRST. From here on, a real CPU
+  //    fault is reported on the UART and halts instead of resetting.
+  //    (Monitor-generated resets are outside the CPU model and cannot
+  //    be caught here - that is what the S2MPU grant below is for.)
   EarlyExceptionsInstall();
 
-  // 2. Framebuffer beacon FIRST - before any other device access, so
-  //    the screen alone answers "is the splash buffer CPU-writable and
-  //    did the payload reach PrePi?" without a UART. White (0x00FFFFFF)
-  //    is byte-order-proof: it renders white in RGB and BGR alike.
-  //
-  //    full white        -> fb writable, PrePi runs, boot continues
-  //    white top band    -> fb writable, later fault (handler blacks
-  //                         the rest out afterwards)
-  //    BLACK screen      -> a fault was caught anywhere in PrePi, and
-  //                         the handler's own fb write worked
-  //    frozen splash     -> the very first fb write faulted (splash
-  //                         buffer CPU-protected) or the payload died
-  //                         before PrePi
-  if (FixedPcdGetBool (PcdEnableFbPaint)) {
-    volatile UINT32 *Fb =
-      (volatile UINT32 *)(UINTN)FixedPcdGet32 (PcdMipiFrameBufferAddress);
-    UINT32 Width  = FixedPcdGet32 (PcdMipiFrameBufferWidth);
-    UINT32 Height = FixedPcdGet32 (PcdMipiFrameBufferHeight);
-    UINT32 Row;
-    UINT32 Col;
-
-    // Phase A: top 64 rows.
-    for (Row = 0; Row < 64 && Row < Height; Row++) {
-      for (Col = 0; Col < Width; Col++) {
-        Fb[Row * Width + Col] = 0x00FFFFFF;
-      }
-    }
-
-    // Phase B: the rest of the framebuffer.
-    for (Row = 64; Row < Height; Row++) {
-      for (Col = 0; Col < Width; Col++) {
-        Fb[Row * Width + Col] = 0x00FFFFFF;
-      }
-    }
-  }
-
-  // 3. On-screen phase markers: each digit (black on white, accumulating
-  //    left to right) is drawn after its step completes, so a photo of
-  //    the screen shows exactly how far boot got without any UART.
-  //    1 = fb painted, 2 = UART alive, 3 = S2MPU grants done,
-  //    4 = handoff state reported.
-  DebugScreenText (16, 16, "1", DEBUG_SCREEN_COLOR_BLACK);
-
-  // 4. UART debug console (S-Boot continuation: pads only, bounded
-  //    polls). No framebuffer debug console is linked in this port.
+  // 2. UART + RAM console before anything that can reset the phone, so
+  //    every later step leaves a trace.
   UartInit();
-  DebugScreenText (56, 16, "2", DEBUG_SCREEN_COLOR_BLACK);
 
-  DEBUG((EFI_D_INFO, "PrePi: early exceptions armed, paint done, UART alive\n"));
+  DEBUG((EFI_D_INFO, "PrePi: exceptions armed, UART alive\n"));
 
-  // 5. Monitor-side S2MPU grant for the fb region - AFTER the paint so
-  //    a faulting HVC (or a fault anywhere before the paint) can never
-  //    mask the writability answer. The grants persist and serve the
-  //    DXE-phase GUI; the return codes go to the UART log.
-  FbHvcUnlock ();
-  DebugScreenText (96, 16, "3", DEBUG_SCREEN_COLOR_BLACK);
+  DebugScreenBar (STAGE1_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
 
-  // 6. Report the handoff state (S-Boot FDT pointer + payload copy
-  //    source). With PcdDumpFdtOnUart the whole FDT follows as hex.
+  // 3. Report the handoff state (S-Boot FDT pointer + payload copy
+  //    source). Read-only, so it is safe before the S2MPU work. With
+  //    PcdDumpFdtOnUart the whole FDT follows as hex.
   ReportHandoffState();
-  DebugScreenText (136, 16, "4", DEBUG_SCREEN_COLOR_BLACK);
+  ReportRecord ("entry");
+
+  DebugScreenBar (STAGE2_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
+
+  // 4. Monitor grant + writability probe for the S-Boot splash buffer.
+  //    This MUST run before the first framebuffer write: at handoff the
+  //    monitor owns the buffer, and an ungranted CPU write is turned
+  //    into a clean PMU reset (BORE: SOFT, INFORM3(abc0ead0)) that the
+  //    exception vectors can never see. On this S2MPU generation the
+  //    kernel obtains the same permission through the same HVC.
+  //
+  //    PcdEnableFbPaint also gates this step. FALSE = fully headless:
+  //    no S2MPU HVC at all, so a monitor reset caused by the HVC itself
+  //    can be told apart from a reset caused by a framebuffer write.
+  if (FixedPcdGetBool (PcdEnableFbPaint)) {
+    if (FixedPcdGetBool (PcdEnableS2mpuGrant)) {
+      // Monitor-grant path (the v7.6 experiment). v7.6 reset with these
+      // HVCs armed and zero framebuffer writes, while every other write
+      // in that build was v7.1-proven - CHECK_S2MPU_ENABLE and/or the
+      // SYSTEM(14) grant are the remaining suspects. Keep this path off
+      // until the grant semantics are pinned down on a UART.
+      FbUsable = FbHvcUnlock ();
+    } else {
+      // v7.7: no HVCs at all. The splash buffer is proven CPU-writable
+      // at handoff - v7.1 hung well past a full-screen paint at the same
+      // address (BOOT-HISTORY [105]/[106]). Paint directly.
+      SerialPortWrite ((UINT8 *)mNoHvcMessage, AsciiStrLen (mNoHvcMessage));
+      FbUsable = TRUE;
+    }
+  } else {
+    SerialPortWrite ((UINT8 *)mFbDisabledMessage,
+                     AsciiStrLen (mFbDisabledMessage));
+    FbUsable = FALSE;
+  }
+  DebugScreenSetAvailable (FbUsable);
+
+  // 5. Stage 3: the framebuffer decision is done. (The old white "beacon" and
+  //    the 1/2/3/4 digit markers are gone: they were drawn without a DECON
+  //    re-arm, so they could never appear on the panel.)
+  DebugScreenBar (STAGE3_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
+  mPaintDone = 1;
 
   // Sanity-check the display region against the configured framebuffer.
   // The memory map carves a 32 MB "Display Reserved" region over the
@@ -388,11 +673,35 @@ VOID PlatformInitialize(VOID)
         DisplayDesc.Address, DisplayDesc.Length));
   }
 
+  DebugScreenBar (STAGE4_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
+
   // NOTE: The Exynos 1380 boots with S-Boot still owning the clock and
   // power controllers. The frame buffer address comes from the DPU
   // identity-mapped windows of the s5e8835 DTS and must be confirmed on
   // hardware before trusting what is drawn.
 
-  // TODO(a54x): re-enable MIPI DSI + simple framebuffer once the
-  // S-Boot display continuation has been characterised on hardware.
+  // 7. v8.6/v9.0 observability: report every decision into the
+  //    sec_debug_next buffer (0x91200000, 2 MB - S-Boot writes its own
+  //    console there and the next kernel serves it as /proc/last_kmsg).
+  //    Records start at +0x180000, past any console content, one 4 KiB
+  //    slot per call, so one TWRP/Android boot after this exposes the
+  //    full HVC/decision state over adb - no UART needed. The write
+  //    targets DRAM S-Boot itself wrote this boot: safe class.
+  //
+  //    v9.0 adds the "entry" record (written before the first monitor
+  //    HVC), so a reset inside the grant block is still attributable:
+  //    entry present + park absent = the HVCs killed the boot.
+  ReportRecord ("park");
+  DebugScreenBar (STAGE5_Y, STAGE_BAR_H, DEBUG_SCREEN_COLOR_WHITE);
+
+  // 8. v10.1: no park any more. PrePi returns and DXE starts - the first
+  //    build since v7.7 that lets the firmware run past PrePi.
+  //
+  //    Fill the screen white as the last act: white means "PrePi finished
+  //    and handed off". If SimpleFbDxe then clears it to black, the screen
+  //    going black is the proof that DXE is executing.
+  if (DebugScreenIsAvailable ()) {
+    DebugScreenFill (DEBUG_SCREEN_COLOR_WHITE);
+    DebugScreenKick ();
+  }
 }

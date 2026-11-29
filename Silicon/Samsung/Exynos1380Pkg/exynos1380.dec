@@ -39,6 +39,18 @@
   # over the UART instead of resetting the phone.
   gexynos1380PkgTokenSpaceGuid.PcdEnableFbPaint|TRUE|BOOLEAN|0x00000b006
 
+  # Gate for the framebuffer WRITES (one-word probe + beacon paint),
+  # separate from PcdEnableFbPaint so the monitor grant HVCs can be tested
+  # alone. Default mirrors the current .dsc (v9.0: TRUE - probe after the
+  # corrected grants; the paint only happens when the probe reads back).
+  gexynos1380PkgTokenSpaceGuid.PcdEnableFbProbe|TRUE|BOOLEAN|0x00000b008
+
+  # Gate for the S2MPU grant HVCs (CHECK_S2MPU_ENABLE + BACKUP_RESTORE +
+  # the chunked SET_S2MPU grants). FALSE = no monitor HVCs at all.
+  # Default mirrors the current .dsc (v9.0: TRUE - the corrected 2 MB chunk
+  # sizes from harx 0x14008878 are the experiment).
+  gexynos1380PkgTokenSpaceGuid.PcdEnableS2mpuGrant|TRUE|BOOLEAN|0x00000b009
+
   # Hex-dump the S-Boot-provided device tree over the debug UART from
   # PrePi (dtc can rebuild it from a captured log). The dump is ~480 KB
   # of text at 115200 baud, i.e. roughly 40 seconds.

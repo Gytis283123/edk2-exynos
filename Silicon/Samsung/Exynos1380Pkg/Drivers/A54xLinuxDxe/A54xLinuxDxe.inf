@@ -1,0 +1,37 @@
+## @file
+#  Start the embedded Linux kernel (stock GKI Image) at EndOfDxe.
+#
+#  Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = A54xLinuxDxe
+  FILE_GUID                      = 5a54a1d2-6c4e-4b7e-9f1a-2d3c4b5a6978
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = A54xLinuxDxeEntry
+
+[Sources]
+  A54xLinuxDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiDecompressLib
+
+[Protocols]
+  gEfiGraphicsOutputProtocolGuid
+  gEfiLoadedImageProtocolGuid
+
+[Depex]
+  TRUE

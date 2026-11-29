@@ -49,6 +49,11 @@ NumBlocks     = 0x700
 #
 ################################################################################
 
+# v12.8: back to the layout every working port in this tree uses (exynos990,
+# 9820, 7420, 7885): ONE volume in the FD, FVMAIN_COMPACT, with PrePi in the
+# clear and FvMain LZMA-wrapped inside it. PcdFvBaseAddress == the FD base, and
+# PrePi decompresses FvMain at boot. The two-region experiment was ours alone
+# and was never how these payloads are laid out.
 0x00000000|0x00700000
 gArmTokenSpaceGuid.PcdFvBaseAddress|gArmTokenSpaceGuid.PcdFvSize
 FV = FVMAIN_COMPACT
@@ -119,9 +124,9 @@ READ_LOCK_STATUS   = TRUE
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
-  # GraphicsConsoleDxe: gated out while the framebuffer address is
-  # unverified - it blits into the fb as soon as anything draws.
-  # INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+  # GraphicsConsoleDxe: v10.6 - the GOP is live and the DECON re-arm is in
+  # place, so the console can finally be drawn as text on the panel.
+  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
   INF MdeModulePkg/Universal/Console/TerminalDxe/TerminalDxe.inf
 
   INF ArmPkg/Drivers/ArmGic/ArmGicDxe.inf
@@ -138,7 +143,8 @@ READ_LOCK_STATUS   = TRUE
   # this produced the observed boot loop). Re-enable together with
   # GraphicsConsoleDxe/LogoDxe/SimpleInit once PcdMipiFrameBufferAddress
   # is confirmed (PrePi DTB capture / UART bracket prints).
-  # INF Silicon/Samsung/ExynosPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+  INF Silicon/Samsung/Exynos1380Pkg/Drivers/BootStageDxe/BootStageDxe.inf
+  INF Silicon/Samsung/ExynosPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
 
   INF Silicon/Samsung/ExynosPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF Silicon/Samsung/ExynosPkg/Drivers/GenericKeypadDeviceDxe/GenericKeypadDeviceDxe.inf
@@ -156,6 +162,22 @@ READ_LOCK_STATUS   = TRUE
   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
   INF FatPkg/EnhancedFatDxe/Fat.inf
+  # v13.5: the BlockIo producer those three were missing - it exposes the
+  # FAT16 volume embedded in the boot image's zero padding.
+  INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xEspDxe/A54xEspDxe.inf
+
+  #
+  # v13.7: no input device exists on this port (no UsbKbDxe, no XHCI host
+  # driver, USE_UART=0), so the shell cannot be typed into. This driver
+  # waits for EndOfDxe and then starts the stock Linux Image embedded in
+  # the payload at RVA 0x2200000 with the device tree at RVA 0x4690000.
+  #
+  # v13.14: out. A54xLinuxDxe is the other half of the v13.6 -> v13.7
+  # delta and it is the only component that was added to the dispatch set, so
+  # it stays out until the shell renders again. Its source, the ESP "LNX1"
+  # mode word and the payload layout are all still here; re-adding it is one
+  # line plus the two --file arguments in the packaging script.
+  # INF Silicon/Samsung/Exynos1380Pkg/Drivers/A54xLinuxDxe/A54xLinuxDxe.inf
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
@@ -193,7 +215,12 @@ READ_LOCK_STATUS   = TRUE
   INF ShellPkg/DynamicCommand/TftpDynamicCommand/TftpDynamicCommand.inf
 !endif #$(INCLUDE_TFTP_COMMAND)
 
-  INF Platform/EFI_Binaries/Applications/LinuxSimpleMassStorage/LinuxSimpleMassStorage.inf
+  # v12.2: LinuxSimpleMassStorage is a 17 MB embedded Linux image. It was
+  # dominating the firmware volume (13.9 MB compressed), forcing a 14 MB FD when
+  # the FV is stored uncompressed - which made the payload too big for S-Boot to
+  # load and produced a reset loop. Dropped: it is a Linux app, useless for
+  # bringing up a UEFI console.
+  # INF Platform/EFI_Binaries/Applications/LinuxSimpleMassStorage/LinuxSimpleMassStorage.inf
 
   #
   # Bds
@@ -260,10 +287,18 @@ READ_LOCK_STATUS   = TRUE
 
   INF Silicon/Samsung/ExynosPkg/PrePi/PrePi.inf
 
+  # v12.9: FvMain is embedded UNCOMPRESSED (FIRMWARE_VOLUME_IMAGE section, type
+  # 0x17) instead of LZMA-wrapped in a GUID_DEFINED section.
+  #
+  # With the LZMA wrapper, DecompressFirstFv has to expand the guided section
+  # before an FV image exists, and on this platform that path returns
+  # EFI_NOT_FOUND (measured on the panel: DCV/SEC/LDR all 800000000000000E).
+  # A raw FV image is found directly by FfsProcessFvFile's
+  # FfsFindSectionData(EFI_SECTION_FIRMWARE_VOLUME_IMAGE), so no decompressor,
+  # no extract handler and no scratch buffer are involved. PrePi stays the first
+  # file in the same volume at the same FD address, so nothing else moves.
   FILE FV_IMAGE = 9E21FD93-9C72-4c15-8C4B-E77F1DB2D792 {
-    SECTION GUIDED EE4E5898-3914-4259-9D6E-DC7BD79403CF PROCESSING_REQUIRED = TRUE {
-      SECTION FV_IMAGE = FVMAIN
-    }
+    SECTION FV_IMAGE = FVMAIN
   }
 
 !include Silicon/Samsung/ExynosPkg/ExynosCommonFdf.inc

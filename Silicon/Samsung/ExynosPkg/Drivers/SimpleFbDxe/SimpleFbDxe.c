@@ -5,6 +5,7 @@
 #include <Library/DebugLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/FrameBufferBltLib.h>
+#include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PcdLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -58,6 +59,54 @@ DISPLAY_DEVICE_PATH mDisplayDevicePath = {
 
 STATIC FRAME_BUFFER_CONFIGURE *mFrameBufferBltLibConfigure;
 STATIC UINTN                   mFrameBufferBltLibConfigureSize;
+STATIC EFI_EVENT               mDeconTimer;
+
+/*
+ * Samsung Exynos 1380 (s5e8835) DECON trigger.
+ *
+ * The DECON is left by the bootloader in COMMAND MODE with a hardware (TE)
+ * trigger: it does not scan out continuously, it pushes exactly one frame to
+ * the DSIM each time it is asked to, and until then the panel keeps showing
+ * its last frame. Writing pixels into the framebuffer therefore never reaches
+ * the screen on its own - this was proven on hardware (a payload that filled
+ * 0xFA200000 white and then re-armed the trigger in a loop turned the panel
+ * white). Every frame this GOP draws has to be followed by the same re-arm.
+ *
+ * Sources, not guesses: cal_qt/decon_reg.c decon_reg_update_req_global() and
+ * decon_reg_set_trigger(), cal_qt/regs-decon.h (TRIG_CON 0x0030 with
+ * HW_TRIG_MASK_DECON bit 4 and HW_TRIG_EN bit 0, SHD_REG_UP_REQ 0x0050 with
+ * SHD_REG_UP_REQ_GLOBAL bit 31).
+ */
+#define DECON_BASE            0x14940000U
+#define DECON_TRIG_CON        0x0030U
+#define DECON_SHD_REG_UP_REQ  0x0050U
+#define DECON_HW_TRIG_MASK    (1U << 4)
+#define DECON_HW_TRIG_EN      (1U << 0)
+#define DECON_SHD_UP_GLOBAL   (1U << 31)
+
+STATIC
+VOID
+DeconKick (VOID)
+{
+  UINT32 Trig;
+
+  MmioWrite32 (DECON_BASE + DECON_SHD_REG_UP_REQ, DECON_SHD_UP_GLOBAL);
+  Trig  = MmioRead32 (DECON_BASE + DECON_TRIG_CON);
+  Trig &= ~DECON_HW_TRIG_MASK;
+  Trig |= DECON_HW_TRIG_EN;
+  MmioWrite32 (DECON_BASE + DECON_TRIG_CON, Trig);
+}
+
+STATIC
+VOID
+EFIAPI
+DeconTimerNotify (
+  IN EFI_EVENT Event,
+  IN VOID     *Context
+  )
+{
+  DeconKick ();
+}
 
 STATIC
 EFI_STATUS
@@ -148,6 +197,9 @@ DisplayBlt(
       (void *)mDisplay.Mode->FrameBufferBase, mDisplay.Mode->FrameBufferSize);
   // zhuowei: end hack
 
+  /* hand the freshly drawn frame to the panel */
+  DeconKick ();
+
   return RETURN_ERROR(Status) ? EFI_INVALID_PARAMETER : EFI_SUCCESS;
 }
 
@@ -211,6 +263,7 @@ SimpleFbDxeInitialize(
   /* SimpleFB runs on a8r8g8b8 (VIDEO_BPP32) for DB410c */
   UINT32               LineLength = MipiFrameBufferWidth * VNBYTES(VIDEO_BPP32);
   UINT32               FrameBufferSize    = LineLength * MipiFrameBufferHeight;
+
   EFI_PHYSICAL_ADDRESS FrameBufferAddress = MipiFrameBufferAddr;
 
   mDisplay.Mode->Info->PixelsPerScanLine = MipiFrameBufferWidth;
@@ -243,6 +296,15 @@ SimpleFbDxeInitialize(
   WriteBackInvalidateDataCacheRange(
       (void *)FrameBufferAddress, FrameBufferSize);
   // zhuowei: end
+
+  /* clear the splash off the panel, then keep the DECON fed even when the
+   * console is idle */
+  DeconKick ();
+  Status = gBS->CreateEvent (
+      EVT_TIMER, TPL_CALLBACK, DeconTimerNotify, NULL, &mDeconTimer);
+  if (!EFI_ERROR (Status)) {
+    gBS->SetTimer (mDeconTimer, TimerPeriodic, EFI_TIMER_PERIOD_MICROSECONDS (33333));
+  }
 
   /* Register handle */
   Status = gBS->InstallMultipleProtocolInterfaces(

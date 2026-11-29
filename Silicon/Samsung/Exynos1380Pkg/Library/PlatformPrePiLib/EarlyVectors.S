@@ -107,6 +107,9 @@ _ReadEl2:
   mrs x3, spsr_el2
 
 _CallHandler:
+  // x4 = LR (who called into the faulting code), x5 = SP.
+  mov x4, x30
+  mov x5, sp
   bl EarlyExceptionHandler
 
 // Belt and braces: if the handler ever returns, park here.
@@ -138,6 +141,9 @@ _InstallEl3:
 
 _InstallEl2:
   msr vbar_el2, x0
+  // Also arm EL1: the DXE core runs at EL1, and without this a fault there uses
+  // whatever table S-Boot left behind (silent reset, no report).
+  msr vbar_el1, x0
 
 _InstallDone:
   dsb sy

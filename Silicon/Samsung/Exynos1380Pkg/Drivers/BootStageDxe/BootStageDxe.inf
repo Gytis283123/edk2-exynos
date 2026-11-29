@@ -1,0 +1,35 @@
+# BootStageDxe: DXE heartbeat on the panel (green band + 250 ms columns).
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = BootStageDxe
+  FILE_GUID                      = 6b2f1c4e-9a3d-4b7e-8f21-5c0a7d3e91b4
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = BootStageDxeEntry
+
+[Sources.common]
+  BootStageDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Silicon/Samsung/ExynosPkg/ExynosPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  IoLib
+  PcdLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[FixedPcd]
+  gSamsungTokenSpaceGuid.PcdMipiFrameBufferAddress
+  gSamsungTokenSpaceGuid.PcdMipiFrameBufferWidth
+  gSamsungTokenSpaceGuid.PcdMipiFrameBufferHeight
+
+[Depex]
+  TRUE

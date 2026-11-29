@@ -173,14 +173,69 @@ VOID InstallPlatformHob()
   }
 }
 
+/**
+  Locate the firmware volume that holds the running PrePi image.
+
+  The bootloader is free to place the FD anywhere, so PcdFvBaseAddress is only
+  a link-time assumption.  PrePi itself is XIP from FD+0x1000 and the FV header
+  sits at FD+0, i.e. at most a few pages below this code.  Walk down page by
+  page and take the first page that carries a plausible FV header.
+**/
+UINT64
+EFIAPI
+PlatformGetFvBase(
+  VOID
+  )
+{
+  EFI_FIRMWARE_VOLUME_HEADER *Fv;
+  UINTN                       Addr;
+  UINTN                       Limit;
+
+  //
+  // Never walk below the start of DRAM (Exynos1380: 0x80000000, the value of
+  // PcdSystemMemoryBase) - the pages under it are not mapped.
+  //
+  Addr  = (UINTN)(VOID *)PlatformGetFvBase & ~(UINTN)0xFFF;
+  Limit = (Addr > (UINTN)0x200000) ? (Addr - (UINTN)0x200000) : 0;
+  if (Limit < (UINTN)0x80000000) {
+    Limit = (UINTN)0x80000000;
+  }
+
+  while (Addr > Limit) {
+    Fv = (EFI_FIRMWARE_VOLUME_HEADER *)Addr;
+    if ((Fv->Signature == EFI_FVH_SIGNATURE) &&
+        (Fv->FvLength >= 0x10000) && (Fv->FvLength <= 0x2000000) &&
+        (Fv->HeaderLength >= sizeof(EFI_FIRMWARE_VOLUME_HEADER)) &&
+        (Fv->HeaderLength <= 0x1000)) {
+      return (UINT64)Addr;
+    }
+    Addr -= 0x1000;
+  }
+
+  return PcdGet64(PcdFvBaseAddress);
+}
+
 EFI_STATUS
 EFIAPI
 PlatformPeim(
   VOID
   )
 {
+  EFI_FIRMWARE_VOLUME_HEADER *Fv;
+  UINT64                      FvBase;
+  UINT64                      FvLength;
 
-  BuildFvHob(PcdGet64(PcdFvBaseAddress), PcdGet32(PcdFvSize));
+  FvBase = PlatformGetFvBase();
+  Fv     = (EFI_FIRMWARE_VOLUME_HEADER *)(UINTN)FvBase;
+
+  if ((Fv->Signature == EFI_FVH_SIGNATURE) && (Fv->FvLength >= 0x10000) &&
+      (Fv->FvLength <= 0x2000000)) {
+    FvLength = Fv->FvLength;
+  } else {
+    FvLength = (UINT64)PcdGet32(PcdFvSize);
+  }
+
+  BuildFvHob(FvBase, FvLength);
 
   InstallPlatformHob();
 

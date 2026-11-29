@@ -9,13 +9,15 @@
   (arch/arm64/boot/dts/exynos/s5e8835.dts) reserved-memory nodes
   and the DRAM layout left by S-Boot.
 
-  DRAM starts at 0x80000000. The UEFI FD is placed at 0xA4000000:
-  above cp_rmem1 (0x90000000..0xA2100000, the modem shared-memory
-  reservation holding the S-Boot ECT binary at its start) and below
-  the log reservations at 0xAD000000+. The earlier 0x90000000 placement
-  made the payload's FD copy trample the ECT/modem-shared/sec_debug
-  state live at handoff - observed on hardware as an instant reset the
-  moment the PE entry fix first let the payload execute.
+  DRAM starts at 0x80000000. The UEFI FD runs IN PLACE at 0x80051000
+  (S-Boot loads our boot image at 0x80040000 and the FD is at +0x11000,
+  reported by the v13.4 shell as FS0: MemoryMapped (0x0,0x80051000,
+  0x80750FFF)) - the one DRAM span demonstrably
+  AP-writable at handoff. History: the v7.0/7.1 FD at 0x90000000
+  trampled the ECT/modem-shared state and hung; the v7.2-v7.5 copy to
+  0xA4000000 clean-reset the phone on the copy itself (unproven DRAM -
+  likely inside a monitor-managed TZMP2 carveout whose address the FDT
+  does not record). The BootShim no longer copies anything.
 
   Display Reserved (0xFA200000, 32 MB): S-Boot scans out the splash from
   a buffer the DPU fetches without IOMMU translation, so the framebuffer
@@ -49,14 +51,47 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
 
 //--------------------- DDR --------------------- */
 
-    {"HLOS 0",            0x80000000, 0x00C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+    // v7.6: the FD runs IN PLACE inside the payload load region
+    // (0x800B0000 + FD RVA 0x11000 = 0x800C1000). S-Boot loaded our boot
+    // image there itself, so every byte of the span is proven AP-writable
+    // at handoff - the FD copy to 0xA4000000 clean-reset the phone on
+    // every v7.2+ build (unproven DRAM; v7.1 with FD @0x90000000 hung
+    // instead). The BootShim verifies the FV magic at FD_BASE and jumps;
+    // there is no copy step at all.
+
+    // v13.6: addresses are the real ones. S-Boot loads the payload at
+    // 0x80040000, so the FD sits at 0x80040000 + 0x11000 = 0x80051000 and the
+    // FD row must start exactly at PcdFdBaseAddress - MemoryInitPeiLib.c
+    // chooses the row to split by matching that address, and ASSERTs if no
+    // SYSTEM_MEMORY row contains [PcdFdBaseAddress, +PcdFdSize).
+    {"HLOS 0a",           0x80000000, 0x00051000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+    {"UEFI FD (in-place)",0x80051000, 0x00700000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},
+    // The embedded A54x ESP: the zero padding inside SizeOfImage between the
+    // end of the FD (0x80751000) and the early PrePi stack (0x80C00000).
+    // Reserved so the DXE allocator can never hand it out; A54xEspDxe
+    // publishes it as a BlockIo disk.
+    {"A54x ESP",          0x80751000, 0x004AF000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"UEFI Stack",        0x80C00000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
     {"CPU Vectors",       0x80C40000, 0x00010000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsCode, WRITE_BACK},
-    {"HLOS 0 Split",      0x80C50000, 0x0F3B0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
-    {"HLOS 1a",           0x90000000, 0x14000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
-    {"UEFI FD",           0xA4000000, 0x00700000, AddMem, SYS_MEM, SYS_MEM_CAP, BsCode, WRITE_BACK},
-    {"HLOS 1b",           0xA4700000, 0x1B900000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
-    {"HLOS 2",            0xC0000000, 0x31000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
+    // v13.14: back to the v13.6 row set - ONE 243.7 MiB heap that ends
+    // exactly at 0x90000000 (HLOS 1 / ECT). The five Linux-payload rows added
+    // in v13.8 (Linux Payload, HLOS 0 Gap, Linux RAM, Unpack Buffer,
+    // Linux RAM 2) and the 4.5 MiB heap they forced are the only memory-map
+    // difference between the v13.6 build whose shell rendered and every build
+    // since, so they are out until the LCD proves otherwise. Restoring the
+    // heap also restores the DXE pool the graphics console and FAT drivers
+    // had in v13.6 - with 4.5 MiB the shell's own allocations had nowhere to
+    // go but the pool above 3 GiB (see HLOS 2 below).
+    {"HLOS 0 Split",      0x80C50000, 0x0F3B0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
+    // span Conventional (= free for the DXE allocator) and that is where the
+    // stock DTS puts seclog@0xC3000000 and s2mpu_table@0xC1800000 - a pool
+    // allocation landing there is an S2MPU/TZ write from the AP. With the
+    // v13.8+ heap cut to 4.5 MiB the console and FAT drivers had to grow into
+    // this span, which is the one difference that appeared in the same build
+    // as the "white lines" screen and stayed in every build since.
+    {"HLOS 2",            0xC0000000, 0x31000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"HLOS 2b",           0xF1000000, 0x09200000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
     {"Display Reserved",  0xFA200000, 0x02000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
     {"HLOS 3",            0xFC200000, 0x03E00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
