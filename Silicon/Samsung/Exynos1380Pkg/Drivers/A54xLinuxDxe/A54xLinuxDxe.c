@@ -150,6 +150,20 @@
   boot could sit on the seven lines with no shell: the driver had returned,
   and BDS was left with a block device straddling the stack.
 
+  v13.29: the v13.28 flash answered with MAGENTA, i.e. the signature scan over
+  0x80000000..0x82300000 found nothing at all - and that window was the bug,
+  not the image. It had been sized for a base near 0x80158000, so an image
+  S-Boot places higher was reported missing while it was executing. Two
+  changes follow. First, the base is no longer searched for: BootShim.S
+  (SHAPE_MODE) already stores the FV address it verified at 0x80000008, so
+  re-reading "_FVH" there either confirms that word - and it IS this boot's
+  base - or the fallback scan, now the whole 256 MiB, has to find the header.
+  Second, the allocator owns every byte outside the one Reserved row, so the
+  packed kernel and the DTB are copied INTO that row (16.8 MiB of 22 MiB)
+  instead of refusing a moved base. From there on no address in this driver is
+  a guess: everything is FD + a fixed RVA, and the window is a property of the
+  copy, not of where S-Boot happened to put the image.
+
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -200,6 +214,7 @@
 //
 #define PAYLOAD_WINDOW_BASE  ((UINT64)0x81000000)
 #define PAYLOAD_WINDOW_END   ((UINT64)0x82600000)
+#define PAYLOAD_WINDOW_DTB   ((UINT64)0x82100000)
 #define SEC_LOG_BASE         ((UINT64)0x91200000)
 #define SEC_LOG_SIZE         (0x00200000U)
 // Only the last few lines are shown, one blank row apart: the two screens
@@ -215,6 +230,23 @@
 // earlier build wrote, means the shell must own the panel: this driver then
 // returns without a single Blt.
 #define ESP_HEADER_BASE      (PAYLOAD_BASE + ESP_RVA)
+
+//
+// v13.29: everything in the payload is addressed as FD + a fixed offset, where
+// FD is the firmware volume BootShim verified (its FV header starts at RVA
+// 0x11000 inside the packaged image, so FD_TO_x = x_RVA - 0x11000). The values
+// are written out because a subtraction of two UINT32 macros is not worth the
+// reader's time; the arithmetic is in the comment.
+//
+#define FD_RVA               (0x00011000U)
+#define FD_TO_ESP            (0x00700000U)   // ESP_RVA    (0x00711000) - FD_RVA
+#define FD_TO_KERNEL         (0x0107F000U)   // KERNEL_RVA (0x01090000) - FD_RVA
+#define FD_TO_DTB            (0x020FF000U)   // DTB_RVA    (0x02110000) - FD_RVA
+
+//
+// The FV header starts with 16 bytes of ZeroVector, then the signature.
+//
+#define FVH_SIGNATURE_OFFSET (0x28U)
 #define ESP_MODE_OFFSET      (0x14U)
 #define ESP_MODE_LINUX       (0x314E584CU)   // "LNX1" little-endian
 
@@ -224,6 +256,7 @@
 
 // Filled in once per boot by A54xLinuxStart from the measured base;
 // PaintReadout reads them so a mismatch photo describes what was probed.
+STATIC UINT64  mFdBase;
 STATIC UINT64  mEspBase;
 STATIC UINT64  mKernelBase;
 STATIC UINT64  mDtbBase;
@@ -492,6 +525,38 @@ FindEspHeader (
   return 0;
 }
 
+/**
+  Copy Length bytes the way memmove would: BaseMemoryLib's CopyMem() does not
+  promise anything about overlapping buffers, and the relocation in
+  A54xLinuxStart() does overlap whenever S-Boot puts the image at the low end
+  of the range it actually uses.
+**/
+STATIC
+VOID
+CopyOverlapSafe (
+  IN VOID        *Destination,
+  IN CONST VOID  *Source,
+  IN UINTN       Length
+  )
+{
+  UINT8        *Dst;
+  CONST UINT8  *Src;
+  UINTN        Index;
+
+  Dst = (UINT8 *)Destination;
+  Src = (CONST UINT8 *)Source;
+
+  if ((Src < Dst) && ((Src + Length) > Dst)) {
+    for (Index = Length; Index != 0; Index--) {
+      Dst[Index - 1] = Src[Index - 1];
+    }
+  } else {
+    for (Index = 0; Index < Length; Index++) {
+      Dst[Index] = Src[Index];
+    }
+  }
+}
+
 //
 // v13.27 readout. The panel is the only channel that reaches a photo, and
 // v13.24's band carried one bit. These are 5x7 hex digits, drawn Scale pixels
@@ -582,7 +647,9 @@ PaintHex (
   v13.27: the seven numbers the base check reads, on black so one photo shows
   them; the caller has already painted the field black.
 
-    line 1  what the DRAM scan found for "A54XESP!"  (0 = nothing anywhere)
+    line 1  the FD base this boot uses: v13.29 takes BootShim's word, so this
+            is the same value as line 2 unless the word failed its _FVH check
+            and the signature scan had to find the header instead.
     line 2  BootShim's word at 0x80000008. The SHAPE_MODE path stores the FD
             address it verified and jumped to, so base = line 2 - 0x11000.
             (v13.27's header claimed adr(_Payload); the readout disproved it:
@@ -595,11 +662,11 @@ PaintHex (
     line 7  the handoff word at 0x80000000 - the FDT pointer S-Boot passed in
             x0 (PlatformPrePiLib stores it there)
 
-  With the v13.27 constants line 3 reads 415634 4B53504521 ... i.e. A54XESP!,
+  With a correct FD base line 3 reads 415634 4B53504521 ... i.e. A54XESP!,
   line 4 reads 4C584E31, line 5 the compressed-kernel magic, line 6 the FDT
-  magic and line 7 a plausible 0x8... DRAM pointer. A boot that shows all of
-  that is a boot whose base is right - it then takes the linux branch and the
-  readout is only ever painted on the mismatch and shell paths.
+  magic and line 7 a plausible 0x8... DRAM pointer. The readout is painted
+  before the payload is relocated, so line 5 is the packed kernel where S-Boot
+  put it and the old addresses of the image, not the copies in the window.
 **/
 STATIC
 VOID
@@ -840,78 +907,78 @@ A54xLinuxStart (
   // load from the image's own zero padding - no storage, no protocol, and
   // nothing to undo if the header is missing.
   //
-  // v13.27: derive the base this boot really uses BEFORE reading the word.
-  // The signature scan is the primary evidence (it walks DRAM, so it cannot
-  // be fooled by a stale PCD); BootShim's own word at 0x80000008 is the
-  // cross-check, because the shim verified _FVH at exactly that address
-  // before jumping to it. The scan result is then judged against the window,
-  // not against the base this build expected.
+  // v13.29: locate this boot's FD instead of scanning for it. BootShim.S
+  // (SHAPE_MODE) stores the address of the FV header it verified at
+  // 0x80000008, so re-reading "_FVH" there either confirms that word - and it
+  // is then the base of this boot, whatever S-Boot chose - or the word is
+  // garbage and the scan below has to find the header the hard way.
   //
-  Found = FindEspHeader ();
-  if (Found == 0) {
-    //
-    // v13.28: no signature anywhere in DRAM. Unpacking from the compiled base
-    // would read whatever happens to live there and end in a silent "no MZ"
-    // return, which looks the same as a build that never ran. Stop, and say so
-    // in the only channel that reaches the panel.
-    //
-    Print (L"A54xLinuxDxe v13.28: MAGENTA - no A54XESP! in DRAM\r\n");
-    PaintScreen (0xFF, 0x00, 0xFF);
-    HoldFor (15);
-    return;
-  }
-
-  mEspBase = Found;
-
-  mKernelBase = mEspBase - ESP_RVA + KERNEL_RVA;
-  mDtbBase    = mEspBase - ESP_RVA + DTB_RVA;
-  FdWord      = *(volatile UINT64 *)(UINTN)SHIM_FD_WORD;
-
+  // v13.28's magenta photo was this bug: the scan stopped at 0x82300000, a
+  // limit that only made sense for a base near 0x80158000, so an image placed
+  // above it was reported missing while it was running this very code.
   //
-  // v13.27: the shim word is a cross-check, not a gate. If it disagrees with
-  // the scan the scan wins - it describes this boot, while the word only says
-  // where BootShim verified _FVH.
-  //
-  if (FdWord != (mEspBase - ESP_RVA + 0x11000ULL)) {
+  FdWord = *(volatile UINT64 *)(UINTN)SHIM_FD_WORD;
+  Found  = 0;
+  if ((FdWord >= (UINT64)0x80000000ULL) &&
+      (FdWord <  (UINT64)0x90000000ULL) &&
+      ((FdWord & 0xFFFULL) == 0) &&
+      (CompareMem ((VOID *)(UINTN)(FdWord + FVH_SIGNATURE_OFFSET), "_FVH", 4) == 0))
+  {
+    Found = FdWord;
+    Print (L"A54xLinuxDxe v13.29: shim word 0x%lx verifies _FVH\r\n", (UINTN)Found);
+  } else {
     Print (
-           L"A54xLinuxDxe v13.28: scan 0x%lx vs shim 0x%lx\r\n",
-           (UINTN)mEspBase,
+           L"A54xLinuxDxe v13.29: shim word 0x%lx rejected - scanning DRAM\r\n",
            (UINTN)FdWord
            );
-  }
-
-  //
-  // The gate: whatever the base is, the kernel and the DTB must land inside
-  // the Reserved row the memory map pins (0x81000000..0x82600000). Inside
-  // it the allocator can never hand those pages to a driver; outside it,
-  // unpacking would write into memory the allocator owns.
-  //
-  if ((mKernelBase < PAYLOAD_WINDOW_BASE) ||
-      ((mKernelBase + KERNEL_PACKED_SIZE) > PAYLOAD_WINDOW_END) ||
-      (mDtbBase < PAYLOAD_WINDOW_BASE) ||
-      ((mDtbBase + DTB_SIZE) > PAYLOAD_WINDOW_END))
-  {
-    PaintScreen (0x00, 0x00, 0x00);
-    PaintReadout (Found);
-    Print (
-           L"A54xLinuxDxe v13.28: payload outside the window - scan 0x%lx kernel 0x%lx dtb 0x%lx\r\n",
-           (UINTN)mEspBase,
-           (UINTN)mKernelBase,
-           (UINTN)mDtbBase
-           );
-    if (gST->ConOut != NULL) {
-      gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
+    Found = FindEspHeader ();
+    if (Found == 0) {
+      //
+      // No signature anywhere in DRAM. Unpacking from a compiled base would
+      // read whatever happens to live there and end in a silent "no MZ"
+      // return, which looks the same as a build that never ran. Stop, and say
+      // so in the only channel that reaches the panel.
+      //
+      Print (L"A54xLinuxDxe v13.29: MAGENTA - no A54XESP! in DRAM\r\n");
+      PaintScreen (0xFF, 0x00, 0xFF);
+      HoldFor (15);
+      return;
     }
 
-    Print (L"A54xLinuxDxe v13.28: READOUT - payload outside the window\r\n");
-    HoldFor (30);
-    return;
+    // The scan returns the 512-byte header; step back to the FD it lives in.
+    Found -= (UINT64)FD_TO_ESP;
   }
 
-  EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
+  mFdBase     = Found;
+  mEspBase    = mFdBase + (UINT64)FD_TO_ESP;
+  mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
+  mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
+  Print (
+         L"A54xLinuxDxe v13.29: fd 0x%lx esp 0x%lx\r\n",
+         (UINTN)mFdBase,
+         (UINTN)mEspBase
+         );
+
+  //
+  // v13.29: the mode word says something only if the header is where the FD
+  // says it should be. When the 512-byte header is gone, the payload bytes it
+  // describes are suspect too - but BootShim has just verified the FV, so this
+  // is a linux image being handed a choice it cannot make: take the linux path
+  // and say so, rather than reading a mode word out of garbage.
+  //
+  if (CompareMem ((VOID *)(UINTN)mEspBase, "A54XESP!", 8) == 0) {
+    EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
+  } else {
+    Print (
+           L"A54xLinuxDxe v13.29: no A54XESP! at 0x%lx - assuming linux\r\n",
+           (UINTN)mEspBase
+           );
+    EspMode = ESP_MODE_LINUX;
+  }
+
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.28: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.29: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -928,20 +995,48 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.28: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.29: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.28: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.29: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     HoldFor (30);
     return;
   }
 
-  Print (L"A54xLinuxDxe v13.28: linux mode - staged test, then StartImage\r\n");
+  //
+  // v13.29: the allocator owns every byte outside the one Reserved row, so the
+  // packed kernel and the DTB are copied INTO it instead of refusing a base
+  // that moved. 0x1057968 + 0x6C13C = 0x10C3AA4 of the row's 0x1600000, and
+  // from here on the unpack source and the FDT the kernel receives are memory
+  // no driver can be handed. The DTB goes last: at the top of the movable
+  // range its source overlaps the kernel destination.
+  //
+  Print (
+         L"A54xLinuxDxe v13.29: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         (UINT64)(UINTN)mKernelBase,
+         (UINT64)PAYLOAD_WINDOW_BASE,
+         (UINT64)(UINTN)mDtbBase,
+         (UINT64)PAYLOAD_WINDOW_DTB
+         );
+  CopyOverlapSafe (
+    (VOID *)(UINTN)PAYLOAD_WINDOW_BASE,
+    (VOID *)(UINTN)mKernelBase,
+    (UINTN)KERNEL_PACKED_SIZE
+    );
+  CopyOverlapSafe (
+    (VOID *)(UINTN)PAYLOAD_WINDOW_DTB,
+    (VOID *)(UINTN)mDtbBase,
+    (UINTN)DTB_SIZE
+    );
+  mKernelBase = PAYLOAD_WINDOW_BASE;
+  mDtbBase    = PAYLOAD_WINDOW_DTB;
+
+  Print (L"A54xLinuxDxe v13.29: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -953,7 +1048,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.28 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.29 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -977,7 +1072,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.28 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.29 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
