@@ -451,6 +451,82 @@ ReadFdtInitrdRange (
   return EFI_SUCCESS;
 }
 
+/**
+  Remove the initrd range the packaged tree inherited from the bootloader.
+
+  sboot-fdt-recovery.dtb carries /chosen linux,initrd-start/end pointing at
+  [0x85100000,0x87E7BDE4) - the 46 MiB ramdisk S-Boot had loaded when that
+  tree was captured. By the time this handoff runs that memory is ours, so a
+  kernel handed the tree unchanged decompresses whatever the allocator left
+  there as an initramfs before it reaches any console, and a fault in that
+  path has no stage of its own on the panel. This image ships without an
+  initramfs, so the range is cleared instead of inherited: a zero start is
+  "no initrd" to the kernel, and the boot then proceeds to the root mount it
+  is known to fail, which is a place a photo can describe.
+**/
+STATIC
+EFI_STATUS
+ClearFdtInitrdRange (
+  IN VOID  *Fdt
+  )
+{
+  EFI_STATUS  Status;
+  INT32       Chosen;
+  INT32       StartLength;
+  INT32       EndLength;
+  VOID        *StartValue;
+  VOID        *EndValue;
+  UINT64      FdtSize;
+  UINT64      Start;
+  UINT64      End;
+  BOOLEAN     HasInitrd;
+
+  Chosen = fdt_path_offset ((CONST VOID *)Fdt, "/chosen");
+  if (Chosen < 0) {
+    return EFI_NOT_FOUND;
+  }
+
+  StartValue = (VOID *)(UINTN)fdt_getprop ((CONST VOID *)Fdt, Chosen, "linux,initrd-start", &StartLength);
+  EndValue   = (VOID *)(UINTN)fdt_getprop ((CONST VOID *)Fdt, Chosen, "linux,initrd-end", &EndLength);
+  if ((StartValue == NULL) && (EndValue == NULL)) {
+    return EFI_SUCCESS;
+  }
+
+  if ((StartValue == NULL) || (EndValue == NULL) ||
+      (StartLength != EndLength) ||
+      ((StartLength != (INT32)sizeof (fdt32_t)) &&
+       (StartLength != (INT32)(2 * sizeof (fdt32_t)))))
+  {
+    return EFI_UNSUPPORTED;
+  }
+
+  //
+  // Only the copy in the payload row is written: the value bytes belong to a
+  // page this driver copied there, never to the bootloader's own tree.
+  //
+  SetMem (StartValue, (UINTN)StartLength, 0);
+  SetMem (EndValue, (UINTN)EndLength, 0);
+
+  //
+  // Prove it from the tree the kernel will parse, not from the write above:
+  // if the range still reads as an initrd, the handoff has not been fixed.
+  //
+  Status = ReadFdtInitrdRange (
+             (CONST VOID *)Fdt,
+             mDtbBase,
+             (UINT64)DTB_SIZE,
+             &FdtSize,
+             &Start,
+             &End,
+             &HasInitrd
+             );
+  if (EFI_ERROR (Status) || HasInitrd) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  return EFI_SUCCESS;
+}
+
 STATIC
 EFI_STATUS
 CaptureAndReportMemoryMap (
@@ -1547,6 +1623,13 @@ A54xLinuxStart (
          (UINTN)CurrentTpl, (UINT64)CurrentEL);
   if (CurrentTpl != TPL_APPLICATION) {
     Print (L"linux: refusing handoff outside TPL_APPLICATION\r\n");
+    //
+    // v13.34: hold the grey stage long enough for a photo. Returning at once
+    // hands the panel back to BDS, which paints its own logo over the only
+    // evidence that this module ran outside the TPL it expects - the failure
+    // then looks the same as a module that never ran.
+    //
+    HoldFor (30);
     RestorePanel ();
     return EFI_UNSUPPORTED;
   }
@@ -1618,7 +1701,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.33: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.34: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1629,7 +1712,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.33: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.34: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1640,7 +1723,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.33: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.34: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -1653,7 +1736,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.33: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.34: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1669,7 +1752,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.33: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.34: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1677,7 +1760,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.33: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.34: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1694,13 +1777,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.33: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.34: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.33: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.34: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -1710,7 +1793,7 @@ A54xLinuxStart (
   }
 
 
-  Print (L"A54xLinuxDxe v13.33: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.34: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -1746,7 +1829,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.33: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.34: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -1764,7 +1847,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.33: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.34: relocation complete\r\n");
 
   // v13.27: the FDT magic is big-endian in the blob (D0 0D FE ED), so a
   // native 32-bit load yields 0xEDFE0DD0 and this compare never matched -
@@ -1835,6 +1918,22 @@ A54xLinuxStart (
          (UINTN)LiveInitrdOverlapsConventional);
   if (EFI_ERROR (Status)) {
     goto Cleanup;
+  }
+
+  //
+  // v13.34: the image this boot hands over carries no initramfs, so the range
+  // the bootloader left in /chosen must not survive into it.
+  //
+  Status = ClearFdtInitrdRange ((VOID *)(UINTN)mDtbBase);
+  if (EFI_ERROR (Status)) {
+    Print (L"linux: inherited initrd range not cleared %r\r\n", Status);
+  } else if (InitrdRangeValid) {
+    Print (
+           L"linux: inherited initrd [0x%lx,0x%lx) cleared from our tree\r\n",
+           InitrdStart,
+           InitrdEnd
+           );
+    InitrdRangeValid = FALSE;
   }
 
   // The colour ladder from the header comment: each fill is the status the
