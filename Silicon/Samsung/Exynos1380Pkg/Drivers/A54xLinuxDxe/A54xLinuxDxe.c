@@ -193,6 +193,22 @@
   rejected the very image LoadImage accepts, and the decoder was fine - the
   unpacked bytes really are the stock kernel. The test now mirrors the loader's
   rule instead of a struct size, and prints what it saw.
+  v13.38 answers the yellow frame v13.37 flashed, and yellow is the answer
+  that moves the investigation out of the firmware: stage 11 means the panel
+  was painted, LoadImage accepted the kernel, StartImage was called, and the
+  call never came back. The kernel is executing and the firmware will not
+  print again. What the kernel said is now the only question, and this kernel
+  cannot answer it through the display - it has neither fbcon nor
+  simple-framebuffer - but it does answer through Samsung's ram console,
+  because the cmdline carries console=ram and
+  sec_debug_next=0x200000@0x91200000, and that window survives a power cycle.
+  So every boot now begins by painting the tail of that window: boot N shows
+  boot N-1's last 24 lines, written by the kernel this build just handed the
+  machine to. Only then does the stage ladder run, unchanged, so yellow is
+  still reachable behind the log. The read is gated on the memory map the
+  driver already captured, and the marker is painted before the first byte of
+  the region is touched, so a read that faults names itself in the photo
+  instead of blanking the panel as v13.10 did.
 
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -272,12 +288,15 @@ STATIC_ASSERT (
   );
 #define SEC_LOG_BASE         ((UINT64)0x91200000)
 #define SEC_LOG_SIZE         (0x00200000U)
-// Only the last few lines are shown, one blank row apart: the two screens
-// v13.8 and v13.10 produced could not be read from a photo, and 47 dense
-// lines of Samsung's scrambled log is exactly what "white lines and blocks"
-// looks like. Fourteen double-spaced lines photograph cleanly.
-#define SEC_LOG_LINES        14
-#define SEC_LOG_WIDTH        100
+// v13.38: the ram console is read back and painted, not printed. v13.8..v13.10
+// collected these same lines and handed them to Print(), which on this build
+// goes to a null console - so the reason two screens came back as "white lines
+// and blocks" was never the log's shape, it was that nothing drew it. The
+// driver now owns an 8x8 font (mAsciiFont) and paints SEC_LOG_LINES lines of
+// SEC_LOG_WIDTH columns at 3x: 1056 x 768 pixels, the full width of the panel
+// and a third of its height, sized so a phone photo resolves every glyph.
+#define SEC_LOG_LINES        24
+#define SEC_LOG_WIDTH        44
 // v13.12 mode switch. A54xEspDxe publishes the 512-byte A54XESP! header at
 // 0x80869000, the first byte after the FD (0x80169000 + 0x700000); its last
 // field was Reserved and ignored, and tools/mkesp.py writes "LNX1" into it
@@ -1620,6 +1639,366 @@ PaintHex (
   }
 }
 
+//
+// v13.38: printable ASCII 0x20..0x7E as 8x8 bitmaps, one byte per row, bit 0
+// in the leftmost column. font8x8_basic (Daniel Hepper, public domain, after
+// the public-domain IBM VGA glyphs). The driver owns this table because the
+// handoff path has no console to borrow a glyph from: gST->ConOut is still the
+// null console here, and GraphicsConsoleDxe is not connected until BDS runs -
+// which this driver never lets happen.
+//
+STATIC CONST UINT8  mAsciiFont[95][8] = {
+  { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },   // U+0020
+  { 0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00 },   // U+0021
+  { 0x36, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },   // U+0022
+  { 0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00 },   // U+0023
+  { 0x0C, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x0C, 0x00 },   // U+0024
+  { 0x00, 0x63, 0x33, 0x18, 0x0C, 0x66, 0x63, 0x00 },   // U+0025
+  { 0x1C, 0x36, 0x1C, 0x6E, 0x3B, 0x33, 0x6E, 0x00 },   // U+0026
+  { 0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 },   // U+0027
+  { 0x18, 0x0C, 0x06, 0x06, 0x06, 0x0C, 0x18, 0x00 },   // U+0028
+  { 0x06, 0x0C, 0x18, 0x18, 0x18, 0x0C, 0x06, 0x00 },   // U+0029
+  { 0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00 },   // U+002A
+  { 0x00, 0x0C, 0x0C, 0x3F, 0x0C, 0x0C, 0x00, 0x00 },   // U+002B
+  { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x06 },   // U+002C
+  { 0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00 },   // U+002D
+  { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00 },   // U+002E
+  { 0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00 },   // U+002F
+  { 0x3E, 0x63, 0x73, 0x7B, 0x6F, 0x67, 0x3E, 0x00 },   // U+0030
+  { 0x0C, 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x3F, 0x00 },   // U+0031
+  { 0x1E, 0x33, 0x30, 0x1C, 0x06, 0x33, 0x3F, 0x00 },   // U+0032
+  { 0x1E, 0x33, 0x30, 0x1C, 0x30, 0x33, 0x1E, 0x00 },   // U+0033
+  { 0x38, 0x3C, 0x36, 0x33, 0x7F, 0x30, 0x78, 0x00 },   // U+0034
+  { 0x3F, 0x03, 0x1F, 0x30, 0x30, 0x33, 0x1E, 0x00 },   // U+0035
+  { 0x1C, 0x06, 0x03, 0x1F, 0x33, 0x33, 0x1E, 0x00 },   // U+0036
+  { 0x3F, 0x33, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x00 },   // U+0037
+  { 0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E, 0x00 },   // U+0038
+  { 0x1E, 0x33, 0x33, 0x3E, 0x30, 0x18, 0x0E, 0x00 },   // U+0039
+  { 0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x00 },   // U+003A
+  { 0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x06 },   // U+003B
+  { 0x18, 0x0C, 0x06, 0x03, 0x06, 0x0C, 0x18, 0x00 },   // U+003C
+  { 0x00, 0x00, 0x3F, 0x00, 0x00, 0x3F, 0x00, 0x00 },   // U+003D
+  { 0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00 },   // U+003E
+  { 0x1E, 0x33, 0x30, 0x18, 0x0C, 0x00, 0x0C, 0x00 },   // U+003F
+  { 0x3E, 0x63, 0x7B, 0x7B, 0x7B, 0x03, 0x1E, 0x00 },   // U+0040
+  { 0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00 },   // U+0041
+  { 0x3F, 0x66, 0x66, 0x3E, 0x66, 0x66, 0x3F, 0x00 },   // U+0042
+  { 0x3C, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3C, 0x00 },   // U+0043
+  { 0x1F, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1F, 0x00 },   // U+0044
+  { 0x7F, 0x46, 0x16, 0x1E, 0x16, 0x46, 0x7F, 0x00 },   // U+0045
+  { 0x7F, 0x46, 0x16, 0x1E, 0x16, 0x06, 0x0F, 0x00 },   // U+0046
+  { 0x3C, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7C, 0x00 },   // U+0047
+  { 0x33, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x33, 0x00 },   // U+0048
+  { 0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 },   // U+0049
+  { 0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E, 0x00 },   // U+004A
+  { 0x67, 0x66, 0x36, 0x1E, 0x36, 0x66, 0x67, 0x00 },   // U+004B
+  { 0x0F, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7F, 0x00 },   // U+004C
+  { 0x63, 0x77, 0x7F, 0x7F, 0x6B, 0x63, 0x63, 0x00 },   // U+004D
+  { 0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x00 },   // U+004E
+  { 0x1C, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1C, 0x00 },   // U+004F
+  { 0x3F, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x0F, 0x00 },   // U+0050
+  { 0x1E, 0x33, 0x33, 0x33, 0x3B, 0x1E, 0x38, 0x00 },   // U+0051
+  { 0x3F, 0x66, 0x66, 0x3E, 0x36, 0x66, 0x67, 0x00 },   // U+0052
+  { 0x1E, 0x33, 0x07, 0x0E, 0x38, 0x33, 0x1E, 0x00 },   // U+0053
+  { 0x3F, 0x2D, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 },   // U+0054
+  { 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3F, 0x00 },   // U+0055
+  { 0x33, 0x33, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00 },   // U+0056
+  { 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00 },   // U+0057
+  { 0x63, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00 },   // U+0058
+  { 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x0C, 0x1E, 0x00 },   // U+0059
+  { 0x7F, 0x63, 0x31, 0x18, 0x4C, 0x66, 0x7F, 0x00 },   // U+005A
+  { 0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1E, 0x00 },   // U+005B
+  { 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00 },   // U+005C
+  { 0x1E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1E, 0x00 },   // U+005D
+  { 0x08, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00 },   // U+005E
+  { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF },   // U+005F
+  { 0x0C, 0x0C, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00 },   // U+0060
+  { 0x00, 0x00, 0x1E, 0x30, 0x3E, 0x33, 0x6E, 0x00 },   // U+0061
+  { 0x07, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3B, 0x00 },   // U+0062
+  { 0x00, 0x00, 0x1E, 0x33, 0x03, 0x33, 0x1E, 0x00 },   // U+0063
+  { 0x38, 0x30, 0x30, 0x3E, 0x33, 0x33, 0x6E, 0x00 },   // U+0064
+  { 0x00, 0x00, 0x1E, 0x33, 0x3F, 0x03, 0x1E, 0x00 },   // U+0065
+  { 0x1C, 0x36, 0x06, 0x0F, 0x06, 0x06, 0x0F, 0x00 },   // U+0066
+  { 0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x1F },   // U+0067
+  { 0x07, 0x06, 0x36, 0x6E, 0x66, 0x66, 0x67, 0x00 },   // U+0068
+  { 0x0C, 0x00, 0x0E, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 },   // U+0069
+  { 0x30, 0x00, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E },   // U+006A
+  { 0x07, 0x06, 0x66, 0x36, 0x1E, 0x36, 0x67, 0x00 },   // U+006B
+  { 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 },   // U+006C
+  { 0x00, 0x00, 0x33, 0x7F, 0x7F, 0x6B, 0x63, 0x00 },   // U+006D
+  { 0x00, 0x00, 0x1F, 0x33, 0x33, 0x33, 0x33, 0x00 },   // U+006E
+  { 0x00, 0x00, 0x1E, 0x33, 0x33, 0x33, 0x1E, 0x00 },   // U+006F
+  { 0x00, 0x00, 0x3B, 0x66, 0x66, 0x3E, 0x06, 0x0F },   // U+0070
+  { 0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x78 },   // U+0071
+  { 0x00, 0x00, 0x3B, 0x6E, 0x66, 0x06, 0x0F, 0x00 },   // U+0072
+  { 0x00, 0x00, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x00 },   // U+0073
+  { 0x08, 0x0C, 0x3E, 0x0C, 0x0C, 0x2C, 0x18, 0x00 },   // U+0074
+  { 0x00, 0x00, 0x33, 0x33, 0x33, 0x33, 0x6E, 0x00 },   // U+0075
+  { 0x00, 0x00, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00 },   // U+0076
+  { 0x00, 0x00, 0x63, 0x6B, 0x7F, 0x7F, 0x36, 0x00 },   // U+0077
+  { 0x00, 0x00, 0x63, 0x36, 0x1C, 0x36, 0x63, 0x00 },   // U+0078
+  { 0x00, 0x00, 0x33, 0x33, 0x33, 0x3E, 0x30, 0x1F },   // U+0079
+  { 0x00, 0x00, 0x3F, 0x19, 0x0C, 0x26, 0x3F, 0x00 },   // U+007A
+  { 0x38, 0x0C, 0x0C, 0x07, 0x0C, 0x0C, 0x38, 0x00 },   // U+007B
+  { 0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00 },   // U+007C
+  { 0x07, 0x0C, 0x0C, 0x38, 0x0C, 0x0C, 0x07, 0x00 },   // U+007D
+  { 0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },   // U+007E
+};
+
+/**
+  Paint one 8x8 glyph at (X, Y) on Gop, each font pixel a Scale x Scale
+  block, white. Anything outside printable ASCII becomes '?'.
+**/
+STATIC
+VOID
+PaintGlyph (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop,
+  IN UINTN                         X,
+  IN UINTN                         Y,
+  IN UINTN                         Scale,
+  IN CHAR8                         Char
+  )
+{
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Ink;
+  UINTN                          Row;
+  UINTN                          Col;
+  UINTN                          Index;
+  UINT8                          Bits;
+
+  if ((Char < 0x20) || (Char > 0x7E)) {
+    Char = '?';
+  }
+
+  Index = (UINTN)Char - 0x20;
+  SetMem (&Ink, sizeof (Ink), 0);
+  Ink.Red   = 0xFF;
+  Ink.Green = 0xFF;
+  Ink.Blue  = 0xFF;
+
+  for (Row = 0; Row < 8; Row++) {
+    Bits = mAsciiFont[Index][Row];
+    for (Col = 0; Col < 8; Col++) {
+      if ((Bits & (BIT0 << Col)) == 0) {
+        continue;
+      }
+
+      Gop->Blt (
+             Gop,
+             &Ink,
+             EfiBltVideoFill,
+             0,
+             0,
+             X + Col * Scale,
+             Y + Row * Scale,
+             Scale,
+             Scale,
+             0
+             );
+    }
+  }
+}
+
+/**
+  Paint Text at (X, Y), white, each font pixel Scale pixels square. A glyph
+  that would reach past the right edge is not drawn, so a line is truncated
+  at the panel edge instead of wrapping into the next row.
+**/
+STATIC
+VOID
+PaintString (
+  IN UINTN        X,
+  IN UINTN        Y,
+  IN UINTN        Scale,
+  IN CONST CHAR8  *Text
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  UINTN                         InkX;
+  UINTN                         Width;
+  UINTN                         Advance;
+
+  Gop = NULL;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+      (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL) || (Text == NULL))
+  {
+    return;
+  }
+
+  Width   = (UINTN)Gop->Mode->Info->HorizontalResolution;
+  Advance = 8 * Scale;
+  InkX    = X;
+
+  while (*Text != 0) {
+    if ((InkX + Advance) > Width) {
+      break;
+    }
+
+    PaintGlyph (Gop, InkX, Y, Scale, *Text);
+    InkX += Advance;
+    Text++;
+  }
+}
+
+STATIC
+VOID
+HoldFor (
+  IN UINT32  Seconds
+  );
+
+//
+// The ring the ram-console dump keeps: static, because the read happens
+// before any pool allocation and a fault during it must not depend on how much
+// stack is left.
+//
+STATIC CHAR8  mSecLogLines[SEC_LOG_LINES][SEC_LOG_WIDTH];
+
+/**
+  Paint the tail of the previous boot's kernel log.
+
+  v13.37 ended on yellow: stage 11 means StartImage was called and never
+  returned, so the kernel took the machine and the firmware will not print
+  again. This kernel cannot show its own panic - it has neither fbcon nor
+  simple-framebuffer, which v13.10 measured by handing it both and getting a
+  silent frame - but it does write every printk into Samsung's ram console,
+  because the cmdline this driver installs carries console=ram and
+  sec_debug_next=0x200000@0x91200000. That window survives the power cycle, so
+  the boot after a handoff can read what the kernel said while it died.
+
+  The read is gated on the memory map this driver already captured: a page
+  the map does not call readable RAM is never touched, and the screen says so
+  instead of faulting. The header is painted before the first byte of the
+  region is read, so an S2MPU fault at 0x91200000 photographs as the blue
+  marker with PREV BOOT LOG on it rather than as a blank or stale frame.
+
+  Lines are collected by shape, not by Samsung's header layout: a run of
+  printable bytes ending in a newline or a NUL is a line, a line needs at
+  least eight real characters to count, and only the last SEC_LOG_LINES
+  survive. That keeps whatever the kernel's own format is - and keeps stale
+  zeroed DRAM from filling the screen with dots.
+**/
+STATIC
+VOID
+DumpSecLog (
+  VOID
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  UINT8                         *Base;
+  UINTN                         Index;
+  UINTN                         Column;
+  UINTN                         LineCount;
+  UINTN                         Real;
+  UINTN                         NonZero;
+  UINTN                         Shown;
+  UINTN                         LineNo;
+  UINTN                         Slot;
+  UINTN                         Scale;
+  UINTN                         Y;
+  UINT64                        HeadA;
+  UINT64                        HeadB;
+  UINT64                        Word;
+  UINT8                         Char;
+
+  Gop = NULL;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+      (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL))
+  {
+    return;
+  }
+
+  //
+  // The marker goes down before the region is touched at all, so a fault on
+  // the read still leaves a frame that says which read it was.
+  //
+  PaintScreen (0x00, 0x40, 0xC0);
+  PaintString (24, 60, 3, "PREV BOOT LOG");
+
+  Base      = (UINT8 *)(UINTN)SEC_LOG_BASE;
+  NonZero   = 0;
+  LineCount = 0;
+  Column    = 0;
+  Real      = 0;
+  HeadA     = 0;
+  HeadB     = 0;
+  ZeroMem (mSecLogLines, sizeof (mSecLogLines));
+
+  if (!IsMappedRam (SEC_LOG_BASE, SEC_LOG_SIZE)) {
+    PaintScreen (0x00, 0x00, 0x00);
+    PaintString (24, 60, 3, "PREV BOOT LOG");
+    PaintString (24, 200, 3, "NOT RAM PER MAP");
+    HoldFor (15);
+    return;
+  }
+
+  CopyMem (&HeadA, Base, sizeof (HeadA));
+  CopyMem (&HeadB, Base + sizeof (HeadA), sizeof (HeadB));
+
+  for (Index = 0; Index < (SEC_LOG_SIZE / sizeof (UINT64)); Index++) {
+    CopyMem (&Word, Base + Index * sizeof (UINT64), sizeof (Word));
+    if (Word != 0) {
+      NonZero++;
+    }
+  }
+
+  for (Index = 0; Index < SEC_LOG_SIZE; Index++) {
+    Char = Base[Index];
+    if ((Char == 0) || (Char == '\n') || (Char == '\r')) {
+      if ((Column != 0) && (Real >= 8)) {
+        while ((Column != 0) && (mSecLogLines[LineCount % SEC_LOG_LINES][Column - 1] == ' ')) {
+          Column--;
+        }
+
+        mSecLogLines[LineCount % SEC_LOG_LINES][Column] = 0;
+        LineCount++;
+      }
+
+      Column = 0;
+      Real   = 0;
+      continue;
+    }
+
+    if ((Char < 0x20) || (Char >= 0x7F)) {
+      Char = '.';
+    } else {
+      Real++;
+    }
+
+    if (Column < (SEC_LOG_WIDTH - 1)) {
+      mSecLogLines[LineCount % SEC_LOG_LINES][Column++] = (CHAR8)Char;
+    }
+  }
+
+  if ((Column != 0) && (Real >= 8)) {
+    mSecLogLines[LineCount % SEC_LOG_LINES][Column] = 0;
+    LineCount++;
+  }
+
+  PaintScreen (0x00, 0x00, 0x00);
+  PaintString (24, 60, 3, "PREV BOOT LOG");
+
+  //
+  // Head: the first two words of the window and the two counts, so a photo
+  // also says whether the region holds anything at all and how much text the
+  // scan could see in it.
+  //
+  PaintHex (24, 130, 2, HeadA, 16);
+  PaintHex (24 + 17 * 12, 130, 2, HeadB, 16);
+  PaintHex (24, 180, 2, (UINT64)NonZero, 8);
+  PaintHex (24 + 9 * 12, 180, 2, (UINT64)LineCount, 4);
+
+  Scale = 3;
+  Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
+  Y     = 240;
+  for (LineNo = 0; LineNo < Shown; LineNo++) {
+    Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES;
+    PaintString (24, Y, Scale, mSecLogLines[Slot]);
+    Y += (8 * Scale) + 8;
+  }
+
+  HoldFor (25);
+}
+
+
 /**
   v13.27: the seven numbers the base check reads, on black so one photo shows
   them; the caller has already painted the field black.
@@ -1875,7 +2254,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.37: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.38: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1886,7 +2265,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.37: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.38: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1897,7 +2276,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.37: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.38: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -1910,7 +2289,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.37: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.38: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1926,7 +2305,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.37: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.38: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1934,7 +2313,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.37: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.38: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1951,13 +2330,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.37: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.38: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.37: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.38: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -1966,8 +2345,17 @@ A54xLinuxStart (
     return EFI_SUCCESS;
   }
 
+  //
+  // v13.38: before a single stage is painted, show what the kernel said on the
+  // boot before this one. The yellow frame v13.37 flashed is stage 11, so the
+  // handoff is proven and the kernel is the only remaining witness; its console
+  // is the ram console in DRAM at 0x91200000, which this window reads and paints
+  // (see DumpSecLog). Nothing below changes: the same ladder follows, so the
+  // yellow frame stays reachable behind this screen.
+  //
+  DumpSecLog ();
 
-  Print (L"A54xLinuxDxe v13.37: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.38: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -2003,7 +2391,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.37: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.38: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2021,7 +2409,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.37: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.38: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
