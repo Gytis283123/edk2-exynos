@@ -220,7 +220,26 @@
 //
 #define PAYLOAD_WINDOW_BASE  ((UINT64)0x81000000)
 #define PAYLOAD_WINDOW_END   ((UINT64)0x82600000)
-#define PAYLOAD_WINDOW_DTB   ((UINT64)0x82100000)
+//
+// v13.32: the two copies must not overlap. Until v13.31 the DTB destination was
+// 0x82100000, which is *inside* the packed kernel's own extent: copying the
+// kernel to 0x81000000 makes it run to 0x82157968 (0x1057968 bytes), and the
+// DTB copy, which runs second, then overwrote the last 0x57968 bytes of the
+// compressed stream before UefiDecompress ever saw them - on a build whose
+// panel never got past the copies, so nobody had cause to look. The DTB ended
+// at 0x8226C13C as well, i.e. past PAYLOAD_WINDOW_END. Putting it on the next
+// 2 MiB boundary above the kernel leaves a 0xA8698-byte gap and keeps both
+// copies inside the row, which is now a build-time requirement:
+//
+#define PAYLOAD_WINDOW_DTB   ((UINT64)0x82200000)
+STATIC_ASSERT (
+  PAYLOAD_WINDOW_BASE + KERNEL_PACKED_SIZE <= PAYLOAD_WINDOW_DTB,
+  "the packed kernel must end before the DTB destination"
+  );
+STATIC_ASSERT (
+  PAYLOAD_WINDOW_DTB + DTB_SIZE <= PAYLOAD_WINDOW_END,
+  "the DTB must fit inside the reserved payload row"
+  );
 #define SEC_LOG_BASE         ((UINT64)0x91200000)
 #define SEC_LOG_SIZE         (0x00200000U)
 // Only the last few lines are shown, one blank row apart: the two screens
@@ -1583,10 +1602,11 @@ A54xLinuxStart (
   //
   // Why the copy exists: the allocator owns every byte outside the one
   // Reserved row, so the packed kernel and the DTB are copied INTO it instead
-  // of refusing a base that moved. 0x1057968 + 0x6C13C = 0x10C3AA4 of the
-  // row's 0x1600000, and from here on the unpack source and the FDT the
-  // kernel receives are memory no driver can be handed. The DTB goes last: at
-  // the top of the movable range its source overlaps the kernel destination.
+  // of refusing a base that moved. Kernel [0x81000000,0x82157968), DTB
+  // [0x82200000,0x8226C13C): both inside the row's 0x1600000 and 0xA8698
+  // apart, which the two STATIC_ASSERTs at the top of the file now enforce.
+  // From here on the unpack source and the FDT the kernel receives are memory
+  // no driver can be handed.
   //
   Print (
          L"A54xLinuxDxe v13.32: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
@@ -1816,15 +1836,13 @@ A54xLinuxStart (
   PaintReadout (Found);
   HoldFor (6);
 
-  for (TableIndex = 0; TableIndex < gST->NumberOfTableEntries; TableIndex++) {
-    if (CompareGuid (&gST->ConfigurationTable[TableIndex].VendorGuid, &mFdtTableGuid)) {
-      PreviousFdtTable = gST->ConfigurationTable[TableIndex].VendorTable;
-      PreviousFdtTablePresent = TRUE;
-      break;
-    }
-  }
-
-  PreviousFdtTable = NULL;
+  //
+  // v13.32: this search was written twice, and the second copy reset the two
+  // variables before looking - so a table installed by an earlier pass was
+  // recorded as absent and Cleanup restored NULL over it. The reset above is
+  // repeated here, next to the search it belongs to, and the search runs once.
+  //
+  PreviousFdtTable        = NULL;
   PreviousFdtTablePresent = FALSE;
   for (TableIndex = 0; TableIndex < gST->NumberOfTableEntries; TableIndex++) {
     if (CompareGuid (&gST->ConfigurationTable[TableIndex].VendorGuid, &mFdtTableGuid)) {
