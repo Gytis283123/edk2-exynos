@@ -336,30 +336,38 @@ ExitBootServicesFailureNotify (
   mExitBootServicesFailureObserved = 1;
 }
 
+/**
+  Decode a big-endian 32- or 64-bit cell value the way Linux's early initrd
+  code does: of_read_number(prop, len / 4). The width comes from the property
+  length, never from the node's #address-cells.
+
+  v13.35: v13.34 required Length == Cells * 4, with Cells read from the root
+  #address-cells. sboot-fdt-recovery.dtb declares #address-cells = 2 on / and
+  still ships BOTH initrd properties as four bytes (0x85100000 / 0x87E7BDE4) -
+  that is what the bootloader writes and what the stock kernel accepts, since
+  the kernel sizes the value from len / 4. The strict form turned a readable
+  tree into EFI_LOAD_ERROR, the handoff jumped to Cleanup, and the panel froze
+  on the stage-4 fill: the blue frame with four squares and the five format
+  bars that v13.34 flashed.
+**/
 STATIC
 BOOLEAN
-ReadFdtAddressProperty (
-  IN  CONST VOID  *Fdt,
-  IN  INT32       Node,
-  IN  CONST CHAR8 *Name,
-  IN  UINT32      Cells,
-  OUT UINT64      *Value
+ReadFdtAddressByLength (
+  IN  CONST fdt32_t  *Property,
+  IN  INT32          Length,
+  OUT UINT64         *Value
   )
 {
-  CONST fdt32_t  *Property;
-  INT32          Length;
-
-  Property = (CONST fdt32_t *)fdt_getprop (Fdt, Node, Name, &Length);
   if ((Property == NULL) || (Value == NULL)) {
     return FALSE;
   }
 
-  if ((Cells == 1) && (Length == (INT32)sizeof (fdt32_t))) {
+  if (Length == (INT32)sizeof (fdt32_t)) {
     *Value = fdt32_to_cpu (Property[0]);
     return TRUE;
   }
 
-  if ((Cells == 2) && (Length == (INT32)(2 * sizeof (fdt32_t)))) {
+  if (Length == (INT32)(2 * sizeof (fdt32_t))) {
     *Value = LShiftU64 (fdt32_to_cpu (Property[0]), 32) |
              fdt32_to_cpu (Property[1]);
     return TRUE;
@@ -383,7 +391,6 @@ ReadFdtInitrdRange (
   INT32     Chosen;
   INT32     StartLength;
   INT32     EndLength;
-  INT32     Cells;
   CONST VOID *StartProperty;
   CONST VOID *EndProperty;
 
@@ -432,16 +439,24 @@ ReadFdtInitrdRange (
     return EFI_UNSUPPORTED;
   }
 
-  Cells = fdt_address_cells (Fdt, 0);
-  if ((Cells != 1) && (Cells != 2)) {
+  if (!ReadFdtAddressByLength ((CONST fdt32_t *)StartProperty, StartLength, InitrdStart) ||
+      !ReadFdtAddressByLength ((CONST fdt32_t *)EndProperty, EndLength, InitrdEnd))
+  {
     return EFI_UNSUPPORTED;
   }
 
-  if ((StartLength != (INT32)(Cells * sizeof (fdt32_t))) ||
-      (EndLength != (INT32)(Cells * sizeof (fdt32_t))) ||
-      !ReadFdtAddressProperty (Fdt, Chosen, "linux,initrd-start", (UINT32)Cells, InitrdStart) ||
-      !ReadFdtAddressProperty (Fdt, Chosen, "linux,initrd-end", (UINT32)Cells, InitrdEnd) ||
-      (*InitrdStart < DRAM_BASE) || (*InitrdStart >= *InitrdEnd) ||
+  //
+  // A zero start is the kernel's own spelling of "there is no initramfs":
+  // early_init_dt_check_for_initrd() records the range and
+  // populate_rootfs()/unpack_to_rootfs only run when initrd_start is non-zero.
+  // ClearFdtInitrdRange() leaves exactly this behind, so it must read back as
+  // "no initrd" and not as a malformed tree.
+  //
+  if ((*InitrdStart == 0) && (*InitrdEnd == 0)) {
+    return EFI_SUCCESS;
+  }
+
+  if ((*InitrdStart < DRAM_BASE) || (*InitrdStart >= *InitrdEnd) ||
       (*InitrdEnd > DRAM_END))
   {
     return EFI_LOAD_ERROR;
@@ -1128,6 +1143,54 @@ PaintBand (
 }
 
 /**
+  Mark an error exit without erasing the stage the boot actually reached.
+
+  A stage colour on its own cannot say whether the machine is stuck inside that
+  stage or returned an error from it - v13.34's blue frame left exactly that
+  ambiguity, because every failed status between the copies and the audit
+  jumped to Cleanup and froze there. This corner block is painted only on the
+  way out of a failed handoff, so the field keeps its stage and the photo gains
+  one bit: "the handoff returned here" instead of "it stopped here".
+**/
+STATIC
+VOID
+PaintFaultMark (
+  VOID
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL   *Gop;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Fill;
+  UINTN                          Left;
+
+  Gop = NULL;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+      (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL) ||
+      (Gop->Mode->Info->HorizontalResolution < 480))
+  {
+    return;
+  }
+
+  Fill.Blue     = 0x00;
+  Fill.Green    = 0x00;
+  Fill.Red      = 0xF0;
+  Fill.Reserved = 0;
+
+  Left = Gop->Mode->Info->HorizontalResolution - 240;
+  Gop->Blt (
+         Gop,
+         &Fill,
+         EfiBltVideoFill,
+         0,
+         0,
+         Left,
+         0,
+         240,
+         240,
+         0
+         );
+}
+
+/**
   True for the memory types that are RAM this firmware may read.
 
   EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace, EfiUnusableMemory and
@@ -1701,7 +1764,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.34: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.35: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1712,7 +1775,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.34: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.35: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1723,7 +1786,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.34: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.35: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -1736,7 +1799,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.34: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.35: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1752,7 +1815,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.34: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.35: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1760,7 +1823,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.34: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.35: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1777,13 +1840,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.34: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.35: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.34: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.35: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -1793,7 +1856,7 @@ A54xLinuxStart (
   }
 
 
-  Print (L"A54xLinuxDxe v13.34: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.35: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -1829,7 +1892,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.34: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.35: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -1847,7 +1910,16 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.34: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.35: relocation complete\r\n");
+
+  //
+  // v13.35: teal is stage 4b - both copies returned and the tree parse is
+  // next. v13.34's frame stopped here on plain blue, and a solid field cannot
+  // say whether a copy never came back or the parse below returned an error
+  // that jumped to Cleanup: this colour separates the two and keeps the stage
+  // number as the same four squares.
+  //
+  PaintStage (0x00, 0x80, 0x80, 4);
 
   // v13.27: the FDT magic is big-endian in the blob (D0 0D FE ED), so a
   // native 32-bit load yields 0xEDFE0DD0 and this compare never matched -
@@ -2231,6 +2303,11 @@ Cleanup:
   //
   RestorePanel ();
   if (EFI_ERROR (Status)) {
+    //
+    // v13.35: the stage colour stays and the corner block says the handoff
+    // returned an error from that stage instead of stopping inside it.
+    //
+    PaintFaultMark ();
     Freeze ();
   }
 

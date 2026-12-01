@@ -1,6 +1,6 @@
 @echo -off
 cls
-echo Mu-Silicium UEFI Shell - Galaxy A54 5G - v13.34
+echo Mu-Silicium UEFI Shell - Galaxy A54 5G - v13.35
 echo ===========================
 echo
 echo If you can read this whole line, the panel is fine.
@@ -15,4 +15,4 @@ else
 endif
 echo
 echo No input device yet: everything above ran by itself.
-echo v13.34: mode LNX1 - firmware hands the machine to the kernel.
+echo v13.35: mode LNX1 - firmware hands the machine to the kernel.
