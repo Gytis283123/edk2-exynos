@@ -668,39 +668,6 @@ SamplePixel (
   return *(UINT32 *)(VOID *)&Pixel;
 }
 
-/**
-  Print what the GOP says about the panel. If these numbers do not match
-  1080x2340 with a 1080-pixel stride, the frame we paint is not the frame
-  DECON scans.
-**/
-STATIC
-VOID
-PrintGopInfo (
-  VOID
-  )
-{
-  EFI_STATUS                    Status;
-  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
-
-  Gop = NULL;
-  Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
-  if (EFI_ERROR (Status) || (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL)) {
-    Print (L"gop: none %r\r\n", Status);
-    return;
-  }
-
-  // Every integer argument is read as UINTN by PrintLib, so the 32-bit
-  // fields are widened on purpose: a UINT32 passed straight in leaves the
-  // upper half of the register undefined on AArch64 and prints garbage.
-  Print (
-         L"gop: %dx%d stride %d fmt %d fb 0x%lx\r\n",
-         (UINTN)Gop->Mode->Info->HorizontalResolution,
-         (UINTN)Gop->Mode->Info->VerticalResolution,
-         (UINTN)Gop->Mode->Info->PixelsPerScanLine,
-         (UINTN)Gop->Mode->Info->PixelFormat,
-         (UINT64)Gop->Mode->FrameBufferBase
-         );
-}
 
 /**
   Five equal bars across the bottom: white, red, green, blue, black. Their
@@ -752,6 +719,295 @@ PaintBars (
            0
            );
   }
+}
+
+/**
+  A text output protocol that draws nothing.
+
+  v13.33: every field the driver used to print costs the panel more than it
+  gives. At 1080x2340 the console fits ~135x123 characters, so a stage that
+  prints forty lines fills the panel with white text that no photo resolves -
+  the v13.32 build reported "glitched white bars", which is exactly what
+  that looks like and says nothing about how far the boot got. The console is
+  swapped for this one at the entry of the linux path, so Print() keeps
+  compiling and keeps working the day a serial console exists, while the
+  panel carries colour and geometry only.
+**/
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextReset (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN BOOLEAN                          ExtendedVerification
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextOutputString (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN CHAR16                           *String
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextTestString (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN CHAR16                           *String
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextQueryMode (
+  IN  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN  UINTN                            ModeNumber,
+  OUT UINTN                            *Columns,
+  OUT UINTN                            *Rows
+  )
+{
+  if ((Columns != NULL) && (Rows != NULL)) {
+    *Columns = 80;
+    *Rows    = 25;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextSetMode (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN UINTN                            ModeNumber
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextSetAttribute (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN UINTN                            Attribute
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextClearScreen (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextSetCursorPosition (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN UINTN                            Column,
+  IN UINTN                            Row
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+NullTextEnableCursor (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN BOOLEAN                          Visible
+  )
+{
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_SIMPLE_TEXT_OUTPUT_MODE  mNullTextMode = {
+  1, 0, 0x07, 0, 0, FALSE
+};
+
+STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  mNullTextOut = {
+  NullTextReset,
+  NullTextOutputString,
+  NullTextTestString,
+  NullTextQueryMode,
+  NullTextSetMode,
+  NullTextSetAttribute,
+  NullTextClearScreen,
+  NullTextSetCursorPosition,
+  NullTextEnableCursor,
+  &mNullTextMode
+};
+
+STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *mSavedConOut = NULL;
+
+/**
+  Stop drawing text on the panel, remembering the console that was in use.
+**/
+STATIC
+VOID
+SilencePanel (
+  VOID
+  )
+{
+  if (mSavedConOut == NULL) {
+    mSavedConOut = gST->ConOut;
+    gST->ConOut  = &mNullTextOut;
+  }
+}
+
+/**
+  Give the console back, so whatever BDS runs after a failed handoff can use
+  it. The panel itself is never repainted here: the last colour is evidence.
+**/
+STATIC
+VOID
+RestorePanel (
+  VOID
+  )
+{
+  if (mSavedConOut != NULL) {
+    gST->ConOut   = mSavedConOut;
+    mSavedConOut  = NULL;
+  }
+}
+
+/**
+  Hold the last stage on the panel forever.
+
+  v13.33: returning to BDS after a failed handoff hands the panel to
+  BootLogoEnableLogo(), a 1080x1920 4bpp HII image painted over whatever this
+  driver drew, so the photo would show BDS's logo instead of the stage that
+  failed - the second half of what "glitched white bars" was. A test image has
+  no reason to reach BDS once the handoff has started: it stops here, on the
+  colour that names the stage, and the phone is power cycled.
+**/
+STATIC
+VOID
+Freeze (
+  VOID
+  )
+{
+  for (;;) {
+    gBS->Stall (1000000);
+  }
+}
+
+
+/**
+  Draw `Count` white squares in two rows at the top left, so the stage number
+  survives a photo that gets the colour wrong. Two rows of six.
+**/
+STATIC
+VOID
+PaintSquares (
+  IN UINTN  Count
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL   *Gop;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  White;
+  UINTN                          Index;
+  UINTN                          Size;
+  UINTN                          Step;
+
+  Gop = NULL;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+      (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL))
+  {
+    return;
+  }
+
+  if (Count > 12) {
+    Count = 12;
+  }
+
+  Size = 120;
+  Step = 160;
+  SetMem (&White, sizeof (White), 0);
+  White.Red   = 0xFF;
+  White.Green = 0xFF;
+  White.Blue  = 0xFF;
+
+  for (Index = 0; Index < Count; Index++) {
+    Gop->Blt (
+           Gop,
+           &White,
+           EfiBltVideoFill,
+           0,
+           0,
+           40 + (Index % 6) * Step,
+           40 + (Index / 6) * Step,
+           Size,
+           Size,
+           0
+           );
+  }
+}
+
+STATIC
+VOID
+PaintBand (
+  IN UINT8  Red,
+  IN UINT8  Green,
+  IN UINT8  Blue,
+  IN UINTN  Top,
+  IN UINTN  Height
+  );
+
+/**
+  Paint one stage of the handoff: a full-panel colour, a block in the middle
+  if the fill did not land, and the stage number as white squares.
+
+  The colour alone was enough until v13.32, where a panel full of console
+  text could not be read at all. The squares are drawn after the fill and are
+  counted, not read: the photo needs no text and no colour discrimination.
+**/
+STATIC
+EFI_STATUS
+PaintStage (
+  IN UINT8  Red,
+  IN UINT8  Green,
+  IN UINT8  Blue,
+  IN UINTN  Stage
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Expected;
+  UINT32      Actual;
+
+  Status = PaintScreen (Red, Green, Blue);
+
+  //
+  // A read returns the BLT pixel layout the fill wrote: Blue | Green << 8 |
+  // Red << 16. A mismatch means the fill did not reach the memory the panel
+  // scans, which a colour cannot express - so a red block sits in the middle
+  // of the frame instead.
+  //
+  Expected = ((UINT32)Blue) | ((UINT32)Green << 8) | ((UINT32)Red << 16);
+  Actual   = SamplePixel (540, 1170) & 0x00FFFFFF;
+  if (EFI_ERROR (Status) || (Actual != Expected)) {
+    PaintBand (0xFF, 0x00, 0x00, 1050, 240);
+  }
+
+  PaintSquares (Stage);
+  return Status;
 }
 
 /**
@@ -1179,121 +1435,6 @@ PaintReadout (
   PaintHex (40, 980, 10, AblFdt, 16);
 }
 
-/**
-  Print whatever text the previous boot's kernel left in Samsung's log
-  buffer.
-
-  The stock kernel has no fbcon and no simple-framebuffer - it cannot put a
-  single character on this panel - so a DRAM buffer that survives a warm
-  reset is the only way its log can reach a human. The bootloader reads this
-  same region after a panic and writes it to the last_kmsg partition, which
-  is why 0x200000@0x91200000 is what S-Boot passes every boot.
-
-  Nothing here is fatal: an empty region, or a region full of binary, just
-  prints a short note and the staged display test proceeds.
-**/
-STATIC
-VOID
-DumpSecLog (
-  VOID
-  )
-{
-  UINT8   *Base;
-  UINTN   Len;
-  UINTN   Index;
-  UINTN   Probe;
-  UINTN   RunStart;
-  UINTN   Column;
-  UINTN   LineCount;
-  UINTN   LineNo;
-  UINTN   Slot;
-  UINTN   Shown;
-  CHAR16  Lines[SEC_LOG_LINES][SEC_LOG_WIDTH];
-  UINT8   Char;
-
-  Base = (UINT8 *)(UINTN)SEC_LOG_BASE;
-  Len  = SEC_LOG_SIZE;
-
-  // The probe line is printed before the first load from the region, so a
-  // hang caused by an S2MPU fault at that address names itself.
-  Print (L"seclog: probe 0x%lx size 0x%x\r\n", (UINT64)SEC_LOG_BASE, (UINTN)SEC_LOG_SIZE);
-  gBS->Stall (300000);
-  Print (
-         L"seclog: head %x %x %x %x\r\n",
-         (UINTN)Base[0],
-         (UINTN)Base[1],
-         (UINTN)Base[2],
-         (UINTN)Base[3]
-         );
-
-  // Walk backwards and stop at the first hit: the newest text is the last
-  // long printable run in the buffer, so the search starts where the answer
-  // is instead of sweeping all 2 MiB.
-  RunStart = 0;
-  Index    = Len - 96;
-  while (Index-- != 0) {
-    for (Probe = 0; Probe < 96; Probe++) {
-      Char = Base[Index + Probe];
-      if (!(((Char >= 0x20) && (Char < 0x7F)) || (Char == '\n') || (Char == '\r') || (Char == '\t'))) {
-        break;
-      }
-    }
-
-    if (Probe == 96) {
-      RunStart = Index;
-      break;
-    }
-  }
-
-  if (RunStart == 0) {
-    Print (L"seclog: no printable text\r\n");
-    return;
-  }
-
-  Print (L"seclog: newest text at 0x%lx\r\n", (UINT64)(SEC_LOG_BASE + RunStart));
-
-  // Keep only the last SEC_LOG_LINES lines. What matters is the tail - the
-  // last thing the kernel said before it stopped - and fourteen double
-  // spaced lines can actually be read off a phone photo, unlike 47 dense
-  // ones.
-  ZeroMem (Lines, sizeof (Lines));
-  LineCount = 0;
-  Column    = 0;
-  for (Index = RunStart; Index < Len; Index++) {
-    Char = Base[Index];
-    if ((Char == '\n') || (Char == '\r')) {
-      if ((Char == '\n') && (Column != 0)) {
-        Lines[LineCount % SEC_LOG_LINES][Column] = 0;
-        LineCount++;
-        Column = 0;
-      }
-
-      continue;
-    }
-
-    if ((Char < 0x20) || (Char >= 0x7F)) {
-      Char = '.';
-    }
-
-    if (Column < (SEC_LOG_WIDTH - 1)) {
-      Lines[LineCount % SEC_LOG_LINES][Column++] = (CHAR16)Char;
-    }
-  }
-
-  if (Column != 0) {
-    Lines[LineCount % SEC_LOG_LINES][Column] = 0;
-    LineCount++;
-  }
-
-  Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
-  Print (L"seclog: %d lines, last %d:\r\n", LineCount, Shown);
-  for (LineNo = 0; LineNo < Shown; LineNo++) {
-    Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES;
-    Print (L"%2d|%s\r\n\r\n", LineNo, Lines[Slot]);
-  }
-
-  Print (L"seclog: end\r\n");
-}
 
 /**
   Wait `Seconds` seconds without touching the display, so a photo can be
@@ -1389,12 +1530,24 @@ A54xLinuxStart (
   mMappedCount                     = 0;
   mMapDescriptorSize               = sizeof (EFI_MEMORY_DESCRIPTOR);
 
+  //
+  // v13.33: claim the panel before the first Print, and then never print again.
+  // Grey with no squares means one thing only - this driver was dispatched and
+  // Start() ran - which is the answer "glitched white bars" could not give: a
+  // driver that never ran leaves BDS's logo on the panel, and a driver that
+  // returned early left that logo up too, because PlatformBm draws it after
+  // this call.
+  //
+  SilencePanel ();
+  PaintStage (0x40, 0x40, 0x40, 0);
+
   CurrentTpl = EfiGetCurrentTpl ();
   CurrentEL  = ArmReadCurrentEL ();
   Print (L"linux: launch context TPL=%u CurrentEL=0x%lx\r\n",
          (UINTN)CurrentTpl, (UINT64)CurrentEL);
   if (CurrentTpl != TPL_APPLICATION) {
     Print (L"linux: refusing handoff outside TPL_APPLICATION\r\n");
+    RestorePanel ();
     return EFI_UNSUPPORTED;
   }
 
@@ -1412,23 +1565,32 @@ A54xLinuxStart (
   // here on; anything else and the shell keeps it, exactly as in every build
   // up to v13.21.
   //
-  // Colour legend, because the photo is the only telemetry there is:
-  //   black       in linux mode, FD found, the previous boot's log read;
-  //               nothing has been copied or unpacked yet
-  //   blue+bars   the panel is ours and the relocation is running (v13.32:
-  //               this fill moved in front of the copies, so blue that stays
-  //               on the panel means the copy loop is where the boot stopped)
-  //   YELLOW      decompressed, FDT table installed, LoadImage succeeded,
-  //               StartImage about to be called
-  //   RED         StartImage RETURNED - the kernel did not take the machine,
-  //               and the text on the red field says why
-  //   seven hex lines after green
-  //               the kernel unpacked and passed every check; the lines are
-  //               the scan address, the shim word, the header fields, the
-  //               packed kernel's first bytes (0x0248AA0001057960), the
-  //               DTB's (0x3CC10600EDFE0DD0) and S-Boot's x0 - the handoff
-  //               addresses of this boot, held for six seconds
-  //   anything else (black, a kernel frame)  the kernel is running
+  // v13.33 stage ladder, because the photo is the only telemetry there is.
+  // Every stage is a full-panel colour plus that number of white squares in
+  // the top left (two rows of six), and no text at all: at 1080x2340 the
+  // console holds about 135x123 characters, so a stage that printed filled the
+  // panel with white text no photo resolves - the v13.32 panel came back as
+  // "glitched white bars", and BDS's own logo looks the same when this driver
+  // returns and lets PlatformBm paint it. So nothing is printed here, and a
+  // failed handoff freezes on its stage instead of returning to BDS.
+  //
+  //   0  grey      Start() ran: the module is dispatched
+  //   1  magenta   no firmware volume in mapped DRAM
+  //   2  orange    shell mode: the mode word is not LNX1
+  //   3  black     FD resolved, nothing copied or unpacked yet
+  //   4  blue+bars the panel is ours, the copies and the unpack follow
+  //   5  purple    FDT parsed, memory-map/initrd audit passed
+  //   6  cyan      UefiDecompressGetInfo: output and scratch sizes known
+  //   7  pink      unpack buffer and scratch allocated
+  //   8  green+hex unpacked kernel is an arm64 Image, hex readout held 6 s
+  //   9  navy      FDT configuration table installed, LoadImage next
+  //  10  dark red  LoadImage refused the unpacked image
+  //  11  yellow    LoadImage succeeded, StartImage next
+  //  12  red       StartImage RETURNED: the kernel did not take the machine
+  //
+  // Anything that is not on this ladder is not this driver: from yellow on the
+  // panel belongs to the kernel. A red block in the middle of a stage means the
+  // fill did not land where the panel scans.
   // v13.12: the mode word decides who owns the panel. Reading it is a plain
   // load from the image's own zero padding - no storage, no protocol, and
   // nothing to undo if the header is missing.
@@ -1456,7 +1618,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.32: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.33: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1467,7 +1629,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.32: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.33: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1478,9 +1640,10 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.32: MAGENTA - no firmware volume in mapped DRAM\r\n");
-      PaintScreen (0xFF, 0x00, 0xFF);
+      Print (L"A54xLinuxDxe v13.33: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
+      Freeze ();
       return EFI_NOT_FOUND;
     }
   }
@@ -1490,7 +1653,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.32: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.33: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1506,7 +1669,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.32: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.33: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1514,7 +1677,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.32: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.33: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1523,7 +1686,7 @@ A54xLinuxStart (
     // the word that was read means the module IS dispatched and the word is not
     // LNX1; a boot that goes straight from the logo to the shell means the
     // module never ran at all. Without this the two failures look identical.
-    PaintScreen (0xC0, 0x50, 0x00);
+    PaintStage (0xC0, 0x50, 0x00, 2);
 
     // v13.27: the base check above has already passed on this path, so the
     // only thing this branch can mean now is "the header is where it belongs
@@ -1531,66 +1694,40 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.32: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.33: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.32: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.33: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
+    PaintSquares (2);
     HoldFor (30);
+    RestorePanel ();
     return EFI_SUCCESS;
   }
 
 
-  Print (L"A54xLinuxDxe v13.32: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.33: linux mode - staged test, then StartImage\r\n");
 
-  // v13.11 phase 1: black through the same full-screen Blt every later
-  // colour uses, then its status. If the panel stays white while this print
-  // says success, the frame we fill is not the frame DECON scans; if it says
-  // a failure code, the fill never happened at all. Either answer is worth a
-  // flash, which "white lines and blocks" alone was not.
-  Status = PaintScreen (0x00, 0x00, 0x00);
-  if (gST->ConOut != NULL) {
-    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-  }
-
-  Print (L"A54xLinuxDxe v13.32 - fill(N) %r\r\n", Status);
-  PrintGopInfo ();
-  Print (
-         L"readback(N) %08x %08x %08x\r\n",
-         (UINTN)SamplePixel (10, 10),
-         (UINTN)SamplePixel (540, 1170),
-         (UINTN)SamplePixel (1070, 2330)
-         );
-
-  // v13.10: the previous boot's kernel log, last lines only.
-  DumpSecLog ();
-  Print (L"seclog: hold 4 s, then the staged test\r\n");
+  //
+  // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
+  // or unpacked yet. v13.32 printed the fill status, the GOP mode and a pixel
+  // readback here, and the photo came back as "glitched white bars": a stage
+  // that prints is a stage whose result cannot be read. PaintStage still
+  // verifies the fill - it samples the frame it just filled and puts a red
+  // block in the middle when the fill did not land - and draws nothing else.
+  //
+  Status = PaintStage (0x00, 0x00, 0x00, 3);
   HoldFor (4);
 
-  // v13.9: staged display test. The blue field and the step report stay on
-  // the panel while the kernel is unpacked and loaded, so one photo of the
-  // blue screen carries the status of every step. The colour then changes
-  // on a fixed schedule; whatever replaces YELLOW was written by something
-  // other than UEFI.
-  Status = PaintScreen (0x10, 0x10, 0x90);
-  if (gST->ConOut != NULL) {
-    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-  }
-
-  Print (L"A54xLinuxDxe v13.32 - fill(B) %r\r\n", Status);
-  PrintGopInfo ();
-  Print (
-         L"readback(B) %08x %08x %08x\r\n",
-         (UINTN)SamplePixel (10, 10),
-         (UINTN)SamplePixel (540, 1170),
-         (UINTN)SamplePixel (1070, 2330)
-         );
+  // v13.33: blue is stage 4 - the panel is ours and the copies are next. The
+  // five bars at the bottom stay: they test the pixel format and the scanline
+  // stride, which a solid fill cannot show.
+  Status = PaintStage (0x10, 0x10, 0x90, 4);
   PaintBars ();
-  Print (L"linux: blue field + bars drawn\r\n");
 
   //
   // v13.32: the copies run with the blue field up, not before it. Under
@@ -1609,7 +1746,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.32: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.33: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -1627,7 +1764,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.32: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.33: relocation complete\r\n");
 
   // v13.27: the FDT magic is big-endian in the blob (D0 0D FE ED), so a
   // native 32-bit load yields 0xEDFE0DD0 and this compare never matched -
@@ -1702,7 +1839,7 @@ A54xLinuxStart (
 
   // The colour ladder from the header comment: each fill is the status the
   // photo carries, because the console at EndOfDxe is the dummy console.
-  PaintScreen (0x70, 0x00, 0xB0);   // purple: FDT and memory-map audit complete
+  PaintStage (0x70, 0x00, 0xB0, 5);   // purple: FDT and memory-map audit complete
 
   KernelSize  = 0;
   ScratchSize = 0;
@@ -1724,7 +1861,7 @@ A54xLinuxStart (
     goto Cleanup;
   }
 
-  PaintScreen (0x00, 0xA0, 0xC0);   // cyan: KernelSize and ScratchSize known
+  PaintStage (0x00, 0xA0, 0xC0, 6);   // cyan: KernelSize and ScratchSize known
 
   // v13.24: AllocatePages instead of the fixed 0x8C000000 that the 17-row
   // carve used to reserve. This buffer only has to hold the Image until
@@ -1758,7 +1895,7 @@ A54xLinuxStart (
     }
   }
 
-  PaintScreen (0xC0, 0x00, 0x80);   // pink: unpack buffer and scratch allocated
+  PaintStage (0xC0, 0x00, 0x80, 7);   // pink: unpack buffer and scratch allocated
 
   // 3 arguments: source, destination, scratch. There is no size argument at
   // all - Tiano's header carries the uncompressed size, GetInfo() already
@@ -1826,14 +1963,17 @@ A54xLinuxStart (
     Print (L"linux: image_size 0x%x, expected 0x2700000\r\n", (UINTN)ImageSize);
   }
 
-  PaintScreen (0x00, 0xC0, 0x00);   // green: unpacked kernel looks like an arm64 Image
+  PaintStage (0x00, 0xC0, 0x00, 8);   // green: unpacked kernel looks like an arm64 Image
 
   //
   // v13.27: the addresses this boot really used, on the green field for six
   // seconds. If StartImage never returns, the photo still carries the base,
-  // the kernel and the DTB that were handed over.
+  // the kernel and the DTB that were handed over. The stage squares are drawn
+  // again afterwards, because the readout paints a black band over the top of
+  // the frame where they sit.
   //
   PaintReadout (Found);
+  PaintSquares (8);
   HoldFor (6);
 
   //
@@ -1878,7 +2018,7 @@ A54xLinuxStart (
   // has exercised LoadImage on this device before, so if the panel stops here
   // the loader is where it stopped, not the kernel.
   //
-  PaintScreen (0x00, 0x20, 0xA0);
+  PaintStage (0x00, 0x20, 0xA0, 9);
   HoldFor (3);
 
   KernelHandle = NULL;
@@ -1895,7 +2035,7 @@ A54xLinuxStart (
   if (EFI_ERROR (Status)) {
     // dark red: LoadImage refused the unpacked image - the kernel never ran
     Print (L"linux: DARK RED - LoadImage refused the AArch64 EFI image\r\n");
-    PaintScreen (0x60, 0x00, 0x00);
+    PaintStage (0x60, 0x00, 0x00, 10);
     HoldFor (20);
     goto Cleanup;
   }
@@ -1926,7 +2066,7 @@ A54xLinuxStart (
          (UINTN)LoadedImage->ImageDataType);
 
   Print (L"linux: YELLOW, then StartImage\r\n");
-  Status = PaintScreen (0xE0, 0xD0, 0x00);
+  Status = PaintStage (0xE0, 0xD0, 0x00, 11);
   if (gST->ConOut != NULL) {
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
@@ -1941,13 +2081,15 @@ A54xLinuxStart (
     Print (L"linux: no observed ExitBootServices-failed event; return may precede EBS or observer may be unavailable\r\n");
   }
 
-  // Keep returning to BDS/Shell when the stub returns; the banner and status
-  // make the returned stage explicit without claiming why it returned.
-  PaintScreen (0xE0, 0x10, 0x10);
-  if (gST->ConOut != NULL) {
-    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-  }
+  //
+  // Red is stage 12 and the end of the ladder: the EFI stub returned, so the
+  // kernel never took the machine. Nothing is repainted after this and BDS
+  // never runs, so the red field - not the logo - is what the next photo
+  // shows.
+  //
+  PaintStage (0xE0, 0x10, 0x10, 12);
   Print (L"linux: RED - EFI stub returned from StartImage: %r\r\n", Status);
+  Freeze ();
 
 Cleanup:
   if (KernelHandleLoaded && (KernelHandle != NULL)) {
@@ -1978,16 +2120,21 @@ Cleanup:
     gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Kernel, Pages);
   }
 
+  Print (L"linux: handoff stopped before kernel launch: %r\r\n", Status);
+  Print (L"linux: handoff cleanup complete; final-status=%r\r\n", Status);
+
+  //
+  // v13.33: no repaint on the way out. Every stage is a colour plus its square
+  // count, and painting dark red here overwrote the last stage the boot
+  // actually reached. The panel keeps that stage, the console is handed back,
+  // and a failed handoff stops on the colour instead of letting BDS paint the
+  // logo over it.
+  //
+  RestorePanel ();
   if (EFI_ERROR (Status)) {
-    PaintScreen (0x60, 0x00, 0x00);
-    if (gST->ConOut != NULL) {
-      gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-    }
-    Print (L"linux: handoff stopped before kernel launch: %r\r\n", Status);
+    Freeze ();
   }
 
-  Print (L"linux: handoff cleanup complete; BDS fallback remains available, final-status=%r\r\n",
-         Status);
   return Status;
 }
 
