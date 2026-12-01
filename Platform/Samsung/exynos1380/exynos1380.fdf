@@ -232,10 +232,6 @@ READ_LOCK_STATUS   = TRUE
   INF MdeModulePkg/Universal/DriverHealthManagerDxe/DriverHealthManagerDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
-  # LogoDxe draws the Renegade logo through the GOP - gated out with the
-  # rest of the display stack while the fb address is unverified.
-  # INF Platform/RenegadePkg/Drivers/LogoDxe/LogoDxe.inf
-
   #
   # Windows kernel patcher
   #

@@ -32,6 +32,7 @@
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
+#include <Protocol/A54xLinuxBoot.h>
 
 #include "PlatformBm.h"
 
@@ -599,7 +600,7 @@ VOID HandleCapsules(VOID)
   }
 }
 
-#define VERSION_STRING_PREFIX L"Tianocore/EDK2 firmware version "
+#define VERSION_STRING_PREFIX L"Mu-Silicium UEFI version "
 
 /**
   Do the platform specific action after the console is ready
@@ -615,12 +616,28 @@ VOID HandleCapsules(VOID)
 VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
 {
   EFI_STATUS                    Status;
+  RENEGADE_A54X_LINUX_BOOT_PROTOCOL  *LinuxBoot;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *GraphicsOutput;
   UINTN                         FirmwareVerLength;
   UINTN                         PosX;
   UINTN                         PosY;
 
   FirmwareVerLength = StrLen(PcdGetPtr(PcdFirmwareVersionString));
+
+  // Start the optional embedded Linux EFI stub from BDS application context.
+  // EndOfDxe notifications run at TPL_CALLBACK, but Linux must call
+  // ExitBootServices() at TPL_APPLICATION.
+  LinuxBoot = NULL;
+  Status = gBS->LocateProtocol (
+                  &gRenegadeA54xLinuxBootProtocolGuid,
+                  NULL,
+                  (VOID **)&LinuxBoot
+                  );
+  if (!EFI_ERROR (Status) && (LinuxBoot != NULL)) {
+    DEBUG ((DEBUG_INFO, "Mu-Silicium UEFI: starting embedded Linux from BDS\n"));
+    Status = LinuxBoot->Start (LinuxBoot);
+    DEBUG ((DEBUG_INFO, "Mu-Silicium UEFI: Linux handoff returned %r\n", Status));
+  }
 
   //
   // Show the splash screen.

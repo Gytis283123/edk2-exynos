@@ -61,7 +61,7 @@
   gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0x9FF90000
   gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x20000
 
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVendor|L"Renegade Project"
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVendor|L"Mu-Silicium UEFI"
   gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVersionString|L"$(FIRMWARE_VER)"
   gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemId|"SAMS  "
   gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemTableId|0x324B44454D4F4351

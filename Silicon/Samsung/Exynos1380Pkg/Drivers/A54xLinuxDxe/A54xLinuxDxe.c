@@ -150,7 +150,7 @@
   boot could sit on the seven lines with no shell: the driver had returned,
   and BDS was left with a block device straddling the stack.
 
-  v13.29: the v13.28 flash answered with MAGENTA, i.e. the signature scan over
+  v13.32: the v13.28 flash answered with MAGENTA, i.e. the signature scan over
   0x80000000..0x82300000 found nothing at all - and that window was the bug,
   not the image. It had been sized for a base near 0x80158000, so an image
   S-Boot places higher was reported missing while it was executing. Two
@@ -173,12 +173,18 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDecompressLib.h>
 #include <Library/UefiLib.h>
-#include <Guid/EventGroup.h>
+#include <Chipset/AArch64.h>
+#include <Protocol/A54xLinuxBoot.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/LoadedImage.h>
+#include <IndustryStandard/PeImage.h>
+#include <Pi/PiFirmwareVolume.h>
+#include <Guid/EventExitBootServiceFailed.h>
+#include <libfdt.h>
 
 // v13.27: physical = PAYLOAD_BASE + RVA, and PAYLOAD_BASE is a MEASURED
 // value now - 0x80158000, from the v13.25 readout (see the file header).
@@ -232,7 +238,7 @@
 #define ESP_HEADER_BASE      (PAYLOAD_BASE + ESP_RVA)
 
 //
-// v13.29: everything in the payload is addressed as FD + a fixed offset, where
+// v13.32: everything in the payload is addressed as FD + a fixed offset, where
 // FD is the firmware volume BootShim verified (its FV header starts at RVA
 // 0x11000 inside the packaged image, so FD_TO_x = x_RVA - 0x11000). The values
 // are written out because a subtraction of two UINT32 macros is not worth the
@@ -246,6 +252,11 @@
 //
 // The FV header starts with 16 bytes of ZeroVector, then the signature.
 //
+// exynos1380.fdf: BlockSize 0x00001000 x NumBlocks 0x700, and the FV's
+// FvLength field is that product. Used to tell this image's volume from any
+// other page of DRAM that starts with "_FVH".
+#define FD_VOLUME_SIZE       (0x00700000U)
+
 #define FVH_SIGNATURE_OFFSET (0x28U)
 #define ESP_MODE_OFFSET      (0x14U)
 #define ESP_MODE_LINUX       (0x314E584CU)   // "LNX1" little-endian
@@ -262,7 +273,6 @@ STATIC UINT64  mKernelBase;
 STATIC UINT64  mDtbBase;
 
 #define ARM64_IMAGE_MAGIC    0x644D5241U              // "ARMd" at 0x38
-#define FDT_MAGIC            0xD00DFEEDU
 
 // v13.23: this used to be a hand-typed literal ending ...81 0b 5d 7a ba db, which
 // is not the EndOfDxe group. CreateEventEx accepted it, nothing ever signalled
@@ -273,6 +283,274 @@ STATIC UINT64  mDtbBase;
 STATIC EFI_GUID  mFdtTableGuid = {
   0xb1b621d5, 0xf19c, 0x41a5, { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 }
 };
+
+//
+// Bank 0 of the DRAM the stock device tree describes: 0x80000000 plus
+// 0x38000000, which is the first /memory node of sboot-fdt-recovery.dtb.
+//
+// v13.32: this used to end at 0x90000000. That is not a boundary of anything
+// on this platform - it is just above the base v13.25 happened to measure -
+// and it was the second half of the v13.29 magenta dead end: a shim word
+// pointing at a valid FV above it was rejected, and the scan that followed was
+// bounded by the same constant. The map snapshot is what keeps reads safe;
+// this pair only says which DRAM bank the payload can live in.
+//
+#define DRAM_BASE  ((UINT64)0x80000000)
+#define DRAM_END   ((UINT64)0xB8000000)
+#define MAX_DIAGNOSTIC_MAP_ENTRIES  48
+
+STATIC volatile UINT32  mExitBootServicesFailureObserved;
+STATIC EFI_MEMORY_DESCRIPTOR  mMemoryMapStorage[1024];
+STATIC UINTN                  mMappedCount;
+STATIC UINTN                  mMapDescriptorSize;
+
+STATIC
+VOID
+EFIAPI
+ExitBootServicesFailureNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  (VOID)Event;
+  (VOID)Context;
+  mExitBootServicesFailureObserved = 1;
+}
+
+STATIC
+BOOLEAN
+ReadFdtAddressProperty (
+  IN  CONST VOID  *Fdt,
+  IN  INT32       Node,
+  IN  CONST CHAR8 *Name,
+  IN  UINT32      Cells,
+  OUT UINT64      *Value
+  )
+{
+  CONST fdt32_t  *Property;
+  INT32          Length;
+
+  Property = (CONST fdt32_t *)fdt_getprop (Fdt, Node, Name, &Length);
+  if ((Property == NULL) || (Value == NULL)) {
+    return FALSE;
+  }
+
+  if ((Cells == 1) && (Length == (INT32)sizeof (fdt32_t))) {
+    *Value = fdt32_to_cpu (Property[0]);
+    return TRUE;
+  }
+
+  if ((Cells == 2) && (Length == (INT32)(2 * sizeof (fdt32_t)))) {
+    *Value = LShiftU64 (fdt32_to_cpu (Property[0]), 32) |
+             fdt32_to_cpu (Property[1]);
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+STATIC
+EFI_STATUS
+ReadFdtInitrdRange (
+  IN  CONST VOID  *Fdt,
+  IN  UINT64      FdtAddress,
+  IN  UINT64      MaximumSize,
+  OUT UINT64      *FdtSize,
+  OUT UINT64      *InitrdStart,
+  OUT UINT64      *InitrdEnd,
+  OUT BOOLEAN     *HasInitrd
+  )
+{
+  INT32     Chosen;
+  INT32     StartLength;
+  INT32     EndLength;
+  INT32     Cells;
+  CONST VOID *StartProperty;
+  CONST VOID *EndProperty;
+
+  if ((Fdt == NULL) || (FdtSize == NULL) || (InitrdStart == NULL) ||
+      (InitrdEnd == NULL) || (HasInitrd == NULL) ||
+      (FdtAddress < DRAM_BASE) || (FdtAddress > (DRAM_END - sizeof (struct fdt_header))) ||
+      (MaximumSize < sizeof (struct fdt_header)) ||
+      (MaximumSize > (DRAM_END - FdtAddress)))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *FdtSize   = 0;
+  *InitrdStart = 0;
+  *InitrdEnd   = 0;
+  *HasInitrd   = FALSE;
+
+  if (fdt_check_header (Fdt) != 0) {
+    return EFI_LOAD_ERROR;
+  }
+
+  *FdtSize = fdt_totalsize (Fdt);
+  if ((*FdtSize < sizeof (struct fdt_header)) || (*FdtSize > MaximumSize)) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Chosen = fdt_path_offset (Fdt, "/chosen");
+  if (Chosen < 0) {
+    return EFI_SUCCESS;
+  }
+
+  StartProperty = fdt_getprop (Fdt, Chosen, "linux,initrd-start", &StartLength);
+  EndProperty   = fdt_getprop (Fdt, Chosen, "linux,initrd-end", &EndLength);
+  if ((StartProperty == NULL) && (EndProperty == NULL)) {
+    return EFI_SUCCESS;
+  }
+
+  if ((StartProperty == NULL) || (EndProperty == NULL)) {
+    return EFI_LOAD_ERROR;
+  }
+
+  if ((StartLength != EndLength) ||
+      ((StartLength != (INT32)sizeof (fdt32_t)) &&
+       (StartLength != (INT32)(2 * sizeof (fdt32_t)))))
+  {
+    return EFI_UNSUPPORTED;
+  }
+
+  Cells = fdt_address_cells (Fdt, 0);
+  if ((Cells != 1) && (Cells != 2)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  if ((StartLength != (INT32)(Cells * sizeof (fdt32_t))) ||
+      (EndLength != (INT32)(Cells * sizeof (fdt32_t))) ||
+      !ReadFdtAddressProperty (Fdt, Chosen, "linux,initrd-start", (UINT32)Cells, InitrdStart) ||
+      !ReadFdtAddressProperty (Fdt, Chosen, "linux,initrd-end", (UINT32)Cells, InitrdEnd) ||
+      (*InitrdStart < DRAM_BASE) || (*InitrdStart >= *InitrdEnd) ||
+      (*InitrdEnd > DRAM_END))
+  {
+    return EFI_LOAD_ERROR;
+  }
+
+  *HasInitrd = TRUE;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+CaptureAndReportMemoryMap (
+  IN  BOOLEAN  PackageInitrdValid,
+  IN  UINT64   PackageInitrdStart,
+  IN  UINT64   PackageInitrdEnd,
+  IN  BOOLEAN  LiveInitrdValid,
+  IN  UINT64   LiveInitrdStart,
+  IN  UINT64   LiveInitrdEnd,
+  OUT BOOLEAN  *PackageOverlapOut,
+  OUT BOOLEAN  *LiveOverlapOut
+  )
+{
+  EFI_STATUS             Status;
+  UINTN                  MapSize;
+  UINTN                  MapKey;
+  UINTN                  DescriptorSize;
+  UINT32                 DescriptorVersion;
+  UINTN                  EntryCount;
+  UINTN                  Index;
+  UINTN                  Printed;
+  EFI_MEMORY_DESCRIPTOR  *Descriptor;
+  UINT64                 DescriptorEnd;
+  BOOLEAN                PackageOverlap;
+  BOOLEAN                LiveOverlap;
+  VOID                   *Buffer;
+
+  if ((PackageOverlapOut == NULL) || (LiveOverlapOut == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *PackageOverlapOut = FALSE;
+  *LiveOverlapOut = FALSE;
+  Buffer = mMemoryMapStorage;
+  MapSize = sizeof (mMemoryMapStorage);
+  DescriptorSize = sizeof (EFI_MEMORY_DESCRIPTOR);
+  DescriptorVersion = 0;
+  MapKey = 0;
+
+  // Static, firmware-owned storage avoids allocating a pool from Conventional
+  // memory before determining whether that memory still contains the initrd.
+  Status = gBS->GetMemoryMap (
+                  &MapSize,
+                  (EFI_MEMORY_DESCRIPTOR *)Buffer,
+                  &MapKey,
+                  &DescriptorSize,
+                  &DescriptorVersion
+                  );
+  if (EFI_ERROR (Status)) {
+    Print (L"linux: preflight GetMemoryMap failed %r bytes-needed=0x%lx buffer=0x%lx\r\n",
+           Status, (UINT64)MapSize, (UINT64)sizeof (mMemoryMapStorage));
+    return Status;
+  }
+
+  if ((MapSize == 0) || (DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR)) ||
+      ((MapSize % DescriptorSize) != 0))
+  {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  EntryCount = MapSize / DescriptorSize;
+  Print (L"linux: preflight memory map status=%r bytes=0x%lx descriptors=%u size=0x%lx version=%u key=0x%lx\r\n",
+         Status, (UINT64)MapSize, EntryCount, (UINT64)DescriptorSize,
+         (UINTN)DescriptorVersion, (UINT64)MapKey);
+
+  PackageOverlap = FALSE;
+  LiveOverlap = FALSE;
+  Printed = 0;
+  for (Index = 0; Index < EntryCount; Index++) {
+    Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Buffer + Index * DescriptorSize);
+    DescriptorEnd = Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages);
+    if (DescriptorEnd < Descriptor->PhysicalStart) {
+      DescriptorEnd = (UINT64)~0;
+    }
+
+    if (PackageInitrdValid && (Descriptor->PhysicalStart < PackageInitrdEnd) &&
+        (PackageInitrdStart < DescriptorEnd) &&
+        (Descriptor->Type == EfiConventionalMemory))
+    {
+      PackageOverlap = TRUE;
+    }
+
+    if (LiveInitrdValid && (Descriptor->PhysicalStart < LiveInitrdEnd) &&
+        (LiveInitrdStart < DescriptorEnd) &&
+        (Descriptor->Type == EfiConventionalMemory))
+    {
+      LiveOverlap = TRUE;
+    }
+
+    if ((Printed < MAX_DIAGNOSTIC_MAP_ENTRIES) ||
+        (PackageInitrdValid && (Descriptor->PhysicalStart < PackageInitrdEnd) &&
+         (PackageInitrdStart < DescriptorEnd)) ||
+        (LiveInitrdValid && (Descriptor->PhysicalStart < LiveInitrdEnd) &&
+         (LiveInitrdStart < DescriptorEnd)))
+    {
+      Print (L"linux: mmap[%u] type=%u [0x%lx,0x%lx) pages=0x%lx attr=0x%lx%s%s%s\r\n",
+             Index, (UINTN)Descriptor->Type, Descriptor->PhysicalStart,
+             DescriptorEnd, Descriptor->NumberOfPages, Descriptor->Attribute,
+             (PackageInitrdValid && (Descriptor->PhysicalStart < PackageInitrdEnd) &&
+              (PackageInitrdStart < DescriptorEnd)) ? L" package-initrd" : L"",
+             (LiveInitrdValid && (Descriptor->PhysicalStart < LiveInitrdEnd) &&
+              (LiveInitrdStart < DescriptorEnd)) ? L" live-initrd" : L"",
+             (Descriptor->Type == EfiConventionalMemory) ? L" CONVENTIONAL" : L"");
+      if (Printed < MAX_DIAGNOSTIC_MAP_ENTRIES) {
+        Printed++;
+      }
+    }
+  }
+
+  if (Printed < EntryCount) {
+    Print (L"linux: mmap omitted %u descriptors from console detail\r\n", EntryCount - Printed);
+  }
+
+  Print (L"linux: initrd overlap with EfiConventionalMemory: package=%u live=%u\r\n",
+         (UINTN)PackageOverlap, (UINTN)LiveOverlap);
+  *PackageOverlapOut = PackageOverlap;
+  *LiveOverlapOut = LiveOverlap;
+  return EFI_SUCCESS;
+}
 
 /**
   Fill the panel with one colour, so the photo tells whether UEFI still
@@ -499,26 +777,201 @@ PaintBand (
 }
 
 /**
-  Return the first 4 KiB-aligned address that holds the A54XESP! signature in
-  0x80000000..0x82300000, or 0 if there is none. Our own memory map covers
-  every page of that span (HLOS 0a, FD, ESP, stack, vectors, Split A, payload,
-  Split B), so none of these reads can fault.
+  True for the memory types that are RAM this firmware may read.
 
-  v13.24: this is the measurement v13.23 needed. The driver knew the mode
-  word was not LNX1, but not whether the header had moved or was never
-  written.
+  EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace, EfiUnusableMemory and
+  EfiPalCode are deliberately absent: a read of the first two can fault, and no
+  payload byte is ever placed in any of them. Everything listed here was
+  written by the firmware or by the bootloader and is ordinary cacheable DRAM.
 **/
 STATIC
-UINT64
-FindEspHeader (
+BOOLEAN
+IsReadableRamType (
+  IN EFI_MEMORY_TYPE  Type
+  )
+{
+  switch (Type) {
+    case EfiReservedMemoryType:
+    case EfiLoaderCode:
+    case EfiLoaderData:
+    case EfiBootServicesCode:
+    case EfiBootServicesData:
+    case EfiRuntimeServicesCode:
+    case EfiRuntimeServicesData:
+    case EfiConventionalMemory:
+    case EfiACPIReclaimMemory:
+    case EfiACPIMemoryNVS:
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+
+/**
+  Take one snapshot of the memory map into mMemoryMapStorage and remember how
+  many descriptors it holds.
+
+  Searching the map and validating a candidate address against it have to
+  agree, so both use this snapshot: it is taken once, before anything is
+  relocated, and the panel is the only way to observe a fault.
+**/
+STATIC
+BOOLEAN
+CaptureMemoryMapSnapshot (
   VOID
   )
 {
-  UINT64  Address;
+  EFI_STATUS  Status;
+  UINTN       MapSize;
+  UINTN       MapKey;
+  UINTN       DescriptorSize;
+  UINT32      DescriptorVersion;
 
-  for (Address = 0x80000000ULL; Address < 0x82300000ULL; Address += 0x1000ULL) {
-    if (CompareMem ((VOID *)(UINTN)Address, "A54XESP!", 8) == 0) {
-      return Address;
+  MapSize           = sizeof (mMemoryMapStorage);
+  DescriptorSize    = sizeof (EFI_MEMORY_DESCRIPTOR);
+  DescriptorVersion = 0;
+  MapKey            = 0;
+  Status            = gBS->GetMemoryMap (
+                             &MapSize,
+                             (EFI_MEMORY_DESCRIPTOR *)mMemoryMapStorage,
+                             &MapKey,
+                             &DescriptorSize,
+                             &DescriptorVersion
+                             );
+  if (EFI_ERROR (Status)) {
+    Print (L"linux: GetMemoryMap snapshot failed %r needed=0x%lx\r\n",
+           Status, (UINT64)MapSize);
+    mMappedCount       = 0;
+    mMapDescriptorSize = sizeof (EFI_MEMORY_DESCRIPTOR);
+    return FALSE;
+  }
+
+  mMapDescriptorSize = DescriptorSize;
+  mMappedCount       = MapSize / DescriptorSize;
+  Print (L"linux: map snapshot descriptors=%u descriptor-size=0x%lx\r\n",
+         mMappedCount, (UINT64)DescriptorSize);
+  return TRUE;
+}
+
+/**
+  TRUE when [Address, Address + Length) lies entirely inside one readable RAM
+  descriptor of the snapshot taken by CaptureMemoryMapSnapshot().
+**/
+STATIC
+BOOLEAN
+IsMappedRam (
+  IN UINT64  Address,
+  IN UINTN   Length
+  )
+{
+  UINTN                  Index;
+  EFI_MEMORY_DESCRIPTOR  *Entry;
+  UINT64                 End;
+
+  if ((mMappedCount == 0) || (Length == 0) ||
+      (Address > (0xFFFFFFFFFFFFFFFFULL - (UINT64)Length)))
+  {
+    return FALSE;
+  }
+
+  End = Address + (UINT64)Length;
+  for (Index = 0; Index < mMappedCount; Index++) {
+    Entry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mMemoryMapStorage +
+                                      Index * mMapDescriptorSize);
+    if (!IsReadableRamType (Entry->Type)) {
+      continue;
+    }
+
+    if ((Address >= Entry->PhysicalStart) &&
+        (End <= (Entry->PhysicalStart + EFI_PAGES_TO_SIZE (Entry->NumberOfPages))))
+    {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+/**
+  True when the 4 KiB-aligned page at Address parses as the firmware volume
+  this image was packaged as.
+
+  A bare "_FVH" compare is what v13.27/v13.28 used and it is not a test: any
+  page in DRAM that happens to hold those four bytes becomes an FD base, and
+  every payload offset derived from it is then read out of unrelated memory.
+  The length comes from the packaging (exynos1380.fdf: BlockSize 0x1000 x
+  NumBlocks 0x700), so a page has to agree with the signature, the volume
+  length and the PI header bounds at once to be accepted - and it has to be a
+  page the memory map says is RAM, so a stale word cannot become a read of an
+  unmapped hole.
+**/
+STATIC
+BOOLEAN
+IsA54xFirmwareVolume (
+  IN UINT64  Address
+  )
+{
+  EFI_FIRMWARE_VOLUME_HEADER  Header;
+
+  // No DRAM window here: the memory map already answers "may this be read",
+  // and answering it twice is how the old 0x90000000 ceiling came to reject a
+  // page it had just been handed by the shim.
+  if (((Address & 0xFFFULL) != 0) ||
+      !IsMappedRam (Address, (UINTN)sizeof (Header)))
+  {
+    return FALSE;
+  }
+
+  CopyMem (&Header, (VOID *)(UINTN)Address, sizeof (Header));
+  return (BOOLEAN)((Header.Signature == EFI_FVH_SIGNATURE) &&
+                   (Header.FvLength == (UINT64)FD_VOLUME_SIZE) &&
+                   (Header.HeaderLength >= (UINT16)sizeof (EFI_FIRMWARE_VOLUME_HEADER)) &&
+                   (Header.HeaderLength <= 0x1000));
+}
+
+/**
+  Find this boot's firmware volume by walking the UEFI memory map.
+
+  v13.24 scanned a hard-coded 0x80000000..0x82300000 because that span was
+  covered by the map this platform happened to publish; v13.28 measured the
+  cost of that constant (an image placed above it was reported missing while
+  it was executing the scan). v13.32 replaces the window with the map itself,
+  and with nothing else: every descriptor whose pages this firmware may read,
+  page by page, each page checked as an FV header. That is the same set of
+  pages PrePi built the GCD from, so a page the map calls RAM can be read, a
+  page outside it is never touched, and no bound above or below a descriptor is
+  guessed.
+**/
+STATIC
+UINT64
+FindFirmwareVolume (
+  VOID
+  )
+{
+  EFI_MEMORY_DESCRIPTOR  *Entry;
+  UINTN                  Index;
+  UINT64                 Address;
+  UINT64                 End;
+
+  for (Index = 0; Index < mMappedCount; Index++) {
+    Entry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mMemoryMapStorage +
+                                      Index * mMapDescriptorSize);
+    if (!IsReadableRamType (Entry->Type)) {
+      continue;
+    }
+
+    Address = (Entry->PhysicalStart + 0xFFFULL) & ~0xFFFULL;
+    End     = Entry->PhysicalStart + EFI_PAGES_TO_SIZE (Entry->NumberOfPages);
+    if (End <= Address) {
+      continue;
+    }
+
+    for ( ; Address < End; Address += 0x1000ULL) {
+      if (IsA54xFirmwareVolume (Address)) {
+        Print (L"linux: FV found at 0x%lx (mmap[%u] type=%u)\r\n",
+               Address, Index, (UINTN)Entry->Type);
+        return Address;
+      }
     }
   }
 
@@ -647,7 +1100,7 @@ PaintHex (
   v13.27: the seven numbers the base check reads, on black so one photo shows
   them; the caller has already painted the field black.
 
-    line 1  the FD base this boot uses: v13.29 takes BootShim's word, so this
+    line 1  the FD base this boot uses: v13.32 takes BootShim's word, so this
             is the same value as line 2 unless the word failed its _FVH check
             and the signature scan had to find the header instead.
     line 2  BootShim's word at 0x80000008. The SHAPE_MODE path stores the FD
@@ -839,11 +1292,9 @@ HoldFor (
 }
 
 STATIC
-VOID
-EFIAPI
+EFI_STATUS
 A54xLinuxStart (
-  IN EFI_EVENT  Event,
-  IN VOID       *Context
+  VOID
   )
 {
   EFI_STATUS                  Status;
@@ -856,25 +1307,77 @@ A54xLinuxStart (
   UINT32                      ScratchSize;
   UINT32                      ImageSize;
   UINTN                       Pages;
+  UINT32                      PeOffset;
+  EFI_IMAGE_NT_HEADERS64     *PeHeaders;
+  UINT64                      KernelEntry;
+  UINT64                      FdtSize;
+  UINT64                      InitrdStart;
+  UINT64                      InitrdEnd;
+  EFI_STATUS                  FdtStatus;
+  UINT64                      LiveFdtAddress;
+  UINT64                      LiveFdtSize;
+  UINT64                      LiveInitrdStart;
+  UINT64                      LiveInitrdEnd;
+  BOOLEAN                     LiveInitrdRangeValid;
+  EFI_TPL                     CurrentTpl;
+  UINTN                       CurrentEL;
   UINT32                      EspMode;
   UINT64                      Found;
   UINT64                      FdWord;
-  // v13.24: CHAR8, not CHAR16. LoadOptions is a byte string to the arm64 stub
-  // (it appends it to /chosen/bootargs verbatim), so a UCS-2 literal would
-  // reach the kernel as "c\0o\0n\0..." and parse as garbage.
-  CHAR8                       CmdLine[] =
-    "console=ram loglevel=7 ignore_loglevel nokaslr arm64.nomte "
-    "clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=0 "
-    "lcdtype=8388613 mcd-panel.boot_panel_id=8388613 mcd-panel.board_rev=8 "
+  UINTN                       TableIndex;
+  BOOLEAN                     InitrdRangeValid;
+  BOOLEAN                     PackageInitrdOverlapsConventional;
+  BOOLEAN                     LiveInitrdOverlapsConventional;
+  BOOLEAN                     KernelHandleLoaded;
+  BOOLEAN                     FdtTableInstalled;
+  EFI_EVENT                   ExitBootServicesFailedEvent;
+  VOID                       *PreviousFdtTable;
+  BOOLEAN                     PreviousFdtTablePresent;
+  // EFI_LOADED_IMAGE_PROTOCOL.LoadOptions is a UTF-16 string. The arm64
+  // EFI stub reads it as u16 and converts it to the Linux command line; a
+  // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
+  CHAR16                      CmdLine[] =
+    L"console=ram loglevel=7 ignore_loglevel nokaslr arm64.nomte "
+    L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=0 "
+    L"lcdtype=8388613 mcd-panel.boot_panel_id=8388613 mcd-panel.board_rev=8 "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
     // the next boot would have nothing of ours to read back.
-    "sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C";
+    L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C efi=debug";
 
-  KernelHandle = NULL;
-  Kernel       = NULL;
-  Scratch      = NULL;
+  KernelHandle                = NULL;
+  Kernel                      = NULL;
+  Scratch                     = NULL;
+  KernelSize                  = 0;
+  ScratchSize                 = 0;
+  ImageSize                   = 0;
+  KernelEntry                 = 0;
+  InitrdStart                 = 0;
+  InitrdEnd                   = 0;
+  LiveFdtAddress              = 0;
+  LiveFdtSize                 = 0;
+  LiveInitrdStart             = 0;
+  LiveInitrdEnd               = 0;
+  InitrdRangeValid            = FALSE;
+  LiveInitrdRangeValid        = FALSE;
+  PackageInitrdOverlapsConventional = FALSE;
+  LiveInitrdOverlapsConventional = FALSE;
+  KernelHandleLoaded          = FALSE;
+  FdtTableInstalled           = FALSE;
+  ExitBootServicesFailedEvent = NULL;
+  PreviousFdtTable = NULL;
+  PreviousFdtTablePresent = FALSE;
+  mExitBootServicesFailureObserved = 0;
+  mMappedCount                     = 0;
+  mMapDescriptorSize               = sizeof (EFI_MEMORY_DESCRIPTOR);
 
-  gBS->CloseEvent (Event);
+  CurrentTpl = EfiGetCurrentTpl ();
+  CurrentEL  = ArmReadCurrentEL ();
+  Print (L"linux: launch context TPL=%u CurrentEL=0x%lx\r\n",
+         (UINTN)CurrentTpl, (UINT64)CurrentEL);
+  if (CurrentTpl != TPL_APPLICATION) {
+    Print (L"linux: refusing handoff outside TPL_APPLICATION\r\n");
+    return EFI_UNSUPPORTED;
+  }
 
   // v13.24 (branch linux-payload): the handoff. v13.19 and v13.20 cleared the
   // payload and this module as suspects, v13.21 cleared the minimal carve, so
@@ -891,7 +1394,11 @@ A54xLinuxStart (
   // up to v13.21.
   //
   // Colour legend, because the photo is the only telemetry there is:
-  //   black/blue  reached EndOfDxe in linux mode, nothing unpacked yet
+  //   black       in linux mode, FD found, the previous boot's log read;
+  //               nothing has been copied or unpacked yet
+  //   blue+bars   the panel is ours and the relocation is running (v13.32:
+  //               this fill moved in front of the copies, so blue that stays
+  //               on the panel means the copy loop is where the boot stopped)
   //   YELLOW      decompressed, FDT table installed, LoadImage succeeded,
   //               StartImage about to be called
   //   RED         StartImage RETURNED - the kernel did not take the machine,
@@ -907,46 +1414,56 @@ A54xLinuxStart (
   // load from the image's own zero padding - no storage, no protocol, and
   // nothing to undo if the header is missing.
   //
-  // v13.29: locate this boot's FD instead of scanning for it. BootShim.S
+  // v13.32: locate this boot's FD, and never by a window. BootShim.S
   // (SHAPE_MODE) stores the address of the FV header it verified at
-  // 0x80000008, so re-reading "_FVH" there either confirms that word - and it
-  // is then the base of this boot, whatever S-Boot chose - or the word is
-  // garbage and the scan below has to find the header the hard way.
+  // 0x80000008, so re-reading that page either confirms the word - and it is
+  // then the base of this boot, whatever S-Boot chose - or the word is stale.
   //
-  // v13.28's magenta photo was this bug: the scan stopped at 0x82300000, a
-  // limit that only made sense for a base near 0x80158000, so an image placed
-  // above it was reported missing while it was running this very code.
+  // v13.28 and v13.29 both ended on magenta because the fallback was a fixed
+  // window: 0x80000000..0x82300000 in the scan, and a 0x90000000 ceiling on
+  // the shim word. Both are guesses about where S-Boot puts a 35 MiB image,
+  // and both are wrong for an image placed above them. The fallback is now the
+  // UEFI memory map: every page the firmware already owns, checked for this
+  // image's FV header (signature + FvLength), so there is no address to guess.
   //
+  //
+  // v13.32: one map snapshot, taken before anything is copied. Both the search
+  // below and every address it accepts are checked against this snapshot, so
+  // no candidate word from bootloader memory can turn into a read of a hole.
+  //
+  CaptureMemoryMapSnapshot ();
+
   FdWord = *(volatile UINT64 *)(UINTN)SHIM_FD_WORD;
   Found  = 0;
-  if ((FdWord >= (UINT64)0x80000000ULL) &&
-      (FdWord <  (UINT64)0x90000000ULL) &&
-      ((FdWord & 0xFFFULL) == 0) &&
-      (CompareMem ((VOID *)(UINTN)(FdWord + FVH_SIGNATURE_OFFSET), "_FVH", 4) == 0))
-  {
+  if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.29: shim word 0x%lx verifies _FVH\r\n", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.32: shim word 0x%lx verifies signature+length\r\n",
+           (UINTN)Found);
   } else {
+    //
+    // The word is either stale (the shim's store was overwritten after it
+    // ran) or the shim path that writes it did not run at all. v13.29 gave up
+    // here on anything at or above 0x90000000, a bound that has nothing to do
+    // with where S-Boot actually places a 35 MiB image; the map walk below has
+    // no such bound and reads only pages the firmware already owns.
+    //
     Print (
-           L"A54xLinuxDxe v13.29: shim word 0x%lx rejected - scanning DRAM\r\n",
+           L"A54xLinuxDxe v13.32: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
-    Found = FindEspHeader ();
+    Found = FindFirmwareVolume ();
     if (Found == 0) {
       //
-      // No signature anywhere in DRAM. Unpacking from a compiled base would
-      // read whatever happens to live there and end in a silent "no MZ"
-      // return, which looks the same as a build that never ran. Stop, and say
-      // so in the only channel that reaches the panel.
+      // No FV header anywhere this firmware may read. Unpacking from a
+      // compiled base would read whatever happens to live there and end in a
+      // silent "no MZ" return, which looks the same as a build that never
+      // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.29: MAGENTA - no A54XESP! in DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.32: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintScreen (0xFF, 0x00, 0xFF);
       HoldFor (15);
-      return;
+      return EFI_NOT_FOUND;
     }
-
-    // The scan returns the 512-byte header; step back to the FD it lives in.
-    Found -= (UINT64)FD_TO_ESP;
   }
 
   mFdBase     = Found;
@@ -954,13 +1471,13 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.29: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.32: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
 
   //
-  // v13.29: the mode word says something only if the header is where the FD
+  // v13.32: the mode word says something only if the header is where the FD
   // says it should be. When the 512-byte header is gone, the payload bytes it
   // describes are suspect too - but BootShim has just verified the FV, so this
   // is a linux image being handed a choice it cannot make: take the linux path
@@ -970,7 +1487,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.29: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.32: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -978,7 +1495,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.29: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.32: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -995,48 +1512,21 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.29: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.32: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.29: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.32: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     HoldFor (30);
-    return;
+    return EFI_SUCCESS;
   }
 
-  //
-  // v13.29: the allocator owns every byte outside the one Reserved row, so the
-  // packed kernel and the DTB are copied INTO it instead of refusing a base
-  // that moved. 0x1057968 + 0x6C13C = 0x10C3AA4 of the row's 0x1600000, and
-  // from here on the unpack source and the FDT the kernel receives are memory
-  // no driver can be handed. The DTB goes last: at the top of the movable
-  // range its source overlaps the kernel destination.
-  //
-  Print (
-         L"A54xLinuxDxe v13.29: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
-         (UINT64)(UINTN)mKernelBase,
-         (UINT64)PAYLOAD_WINDOW_BASE,
-         (UINT64)(UINTN)mDtbBase,
-         (UINT64)PAYLOAD_WINDOW_DTB
-         );
-  CopyOverlapSafe (
-    (VOID *)(UINTN)PAYLOAD_WINDOW_BASE,
-    (VOID *)(UINTN)mKernelBase,
-    (UINTN)KERNEL_PACKED_SIZE
-    );
-  CopyOverlapSafe (
-    (VOID *)(UINTN)PAYLOAD_WINDOW_DTB,
-    (VOID *)(UINTN)mDtbBase,
-    (UINTN)DTB_SIZE
-    );
-  mKernelBase = PAYLOAD_WINDOW_BASE;
-  mDtbBase    = PAYLOAD_WINDOW_DTB;
 
-  Print (L"A54xLinuxDxe v13.29: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.32: linux mode - staged test, then StartImage\r\n");
 
   // v13.11 phase 1: black through the same full-screen Blt every later
   // colour uses, then its status. If the panel stays white while this print
@@ -1048,7 +1538,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.29 - fill(N) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.32 - fill(N) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(N) %08x %08x %08x\r\n",
@@ -1072,7 +1562,7 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"A54xLinuxDxe v13.29 - fill(B) %r\r\n", Status);
+  Print (L"A54xLinuxDxe v13.32 - fill(B) %r\r\n", Status);
   PrintGopInfo ();
   Print (
          L"readback(B) %08x %08x %08x\r\n",
@@ -1083,17 +1573,116 @@ A54xLinuxStart (
   PaintBars ();
   Print (L"linux: blue field + bars drawn\r\n");
 
+  //
+  // v13.32: the copies run with the blue field up, not before it. Under
+  // v13.29-v13.32 a fault in here was indistinguishable from a driver that
+  // never started, because the first paint happened after the copy loop. The
+  // panel now carries the last stage that was reached by construction: black
+  // means the bytes were read, blue means the relocation below is what the
+  // machine was doing when it stopped.
+  //
+  // Why the copy exists: the allocator owns every byte outside the one
+  // Reserved row, so the packed kernel and the DTB are copied INTO it instead
+  // of refusing a base that moved. 0x1057968 + 0x6C13C = 0x10C3AA4 of the
+  // row's 0x1600000, and from here on the unpack source and the FDT the
+  // kernel receives are memory no driver can be handed. The DTB goes last: at
+  // the top of the movable range its source overlaps the kernel destination.
+  //
+  Print (
+         L"A54xLinuxDxe v13.32: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         (UINT64)(UINTN)mKernelBase,
+         (UINT64)PAYLOAD_WINDOW_BASE,
+         (UINT64)(UINTN)mDtbBase,
+         (UINT64)PAYLOAD_WINDOW_DTB
+         );
+  CopyOverlapSafe (
+    (VOID *)(UINTN)PAYLOAD_WINDOW_BASE,
+    (VOID *)(UINTN)mKernelBase,
+    (UINTN)KERNEL_PACKED_SIZE
+    );
+  CopyOverlapSafe (
+    (VOID *)(UINTN)PAYLOAD_WINDOW_DTB,
+    (VOID *)(UINTN)mDtbBase,
+    (UINTN)DTB_SIZE
+    );
+  mKernelBase = PAYLOAD_WINDOW_BASE;
+  mDtbBase    = PAYLOAD_WINDOW_DTB;
+  Print (L"A54xLinuxDxe v13.32: relocation complete\r\n");
+
   // v13.27: the FDT magic is big-endian in the blob (D0 0D FE ED), so a
   // native 32-bit load yields 0xEDFE0DD0 and this compare never matched -
   // the linux branch returned here on every build that reached it.
-  if (SwapBytes32 (*(UINT32 *)(UINTN)mDtbBase) != FDT_MAGIC) {
-    Print (L"linux: no dtb magic at 0x%lx\r\n", (UINT64)mDtbBase);
-    return;
+  Status = ReadFdtInitrdRange (
+             (CONST VOID *)(UINTN)mDtbBase,
+             mDtbBase,
+             (UINT64)DTB_SIZE,
+             &FdtSize,
+             &InitrdStart,
+             &InitrdEnd,
+             &InitrdRangeValid
+             );
+  if (EFI_ERROR (Status)) {
+    Print (L"linux: packaged FDT rejected at 0x%lx size-limit=0x%x status=%r\r\n",
+           mDtbBase, (UINTN)DTB_SIZE, Status);
+    goto Cleanup;
+  }
+
+  Print (L"linux: packaged FDT address=0x%lx size=0x%lx status=%r\r\n",
+         mDtbBase, FdtSize, Status);
+  if (InitrdRangeValid) {
+    Print (L"linux: packaged initrd [0x%lx,0x%lx) size=0x%lx\r\n",
+           InitrdStart, InitrdEnd, InitrdEnd - InitrdStart);
+  } else {
+    Print (L"linux: packaged FDT has no /chosen initrd range\r\n");
+  }
+
+  // Also inspect the original x0 FDT address saved by BootShim/PrePi.
+  // This is diagnostic only: the packaged recovery FDT remains the handoff
+  // table until the live tree and its lifetime are established on hardware.
+  LiveFdtAddress = *(volatile UINT64 *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
+  if ((LiveFdtAddress >= DRAM_BASE) && (LiveFdtAddress < DRAM_END)) {
+    FdtStatus = ReadFdtInitrdRange (
+                  (CONST VOID *)(UINTN)LiveFdtAddress,
+                  LiveFdtAddress,
+                  DRAM_END - LiveFdtAddress,
+                  &LiveFdtSize,
+                  &LiveInitrdStart,
+                  &LiveInitrdEnd,
+                  &LiveInitrdRangeValid
+                  );
+    Print (L"linux: saved live-x0 FDT candidate=0x%lx size=0x%lx status=%r\r\n",
+           LiveFdtAddress, LiveFdtSize, FdtStatus);
+    if (!EFI_ERROR (FdtStatus) && LiveInitrdRangeValid) {
+      Print (L"linux: live-x0 initrd candidate [0x%lx,0x%lx) size=0x%lx\r\n",
+             LiveInitrdStart, LiveInitrdEnd, LiveInitrdEnd - LiveInitrdStart);
+    } else if (!EFI_ERROR (FdtStatus)) {
+      Print (L"linux: live-x0 FDT candidate has no /chosen initrd range\r\n");
+    }
+  } else {
+    Print (L"linux: saved x0 FDT pointer 0x%lx outside DRAM; not dereferenced\r\n",
+           LiveFdtAddress);
+  }
+
+  Status = CaptureAndReportMemoryMap (
+             InitrdRangeValid,
+             InitrdStart,
+             InitrdEnd,
+             LiveInitrdRangeValid,
+             LiveInitrdStart,
+             LiveInitrdEnd,
+             &PackageInitrdOverlapsConventional,
+             &LiveInitrdOverlapsConventional
+             );
+  Print (L"linux: memory-map/initrd audit %r package-overlap=%u live-overlap=%u\r\n",
+         Status, (UINTN)PackageInitrdOverlapsConventional,
+         (UINTN)LiveInitrdOverlapsConventional);
+  if (EFI_ERROR (Status)) {
+    goto Cleanup;
   }
 
   // The colour ladder from the header comment: each fill is the status the
-  // photo carries, because the console at EndOfDxe is the dummy one.
-  PaintScreen (0x70, 0x00, 0xB0);   // purple: DTB magic ok
+  // photo carries, because the console at EndOfDxe is the dummy console.
+  PaintScreen (0x70, 0x00, 0xB0);   // purple: FDT and memory-map audit complete
 
   KernelSize  = 0;
   ScratchSize = 0;
@@ -1104,14 +1693,15 @@ A54xLinuxStart (
                   &ScratchSize
                   );
   Print (
-         L"linux: packed 0x%x -> 0x%x (scratch 0x%x) %r\r\n",
+         L"linux: packed source=0x%lx size=0x%x output=0x%x scratch=0x%x %r\r\n",
+         mKernelBase,
          (UINTN)KERNEL_PACKED_SIZE,
          (UINTN)KernelSize,
          (UINTN)ScratchSize,
          Status
          );
   if (EFI_ERROR (Status) || (KernelSize == 0)) {
-    return;
+    goto Cleanup;
   }
 
   PaintScreen (0x00, 0xA0, 0xC0);   // cyan: KernelSize and ScratchSize known
@@ -1130,20 +1720,21 @@ A54xLinuxStart (
                   (EFI_PHYSICAL_ADDRESS *)(VOID *)&Kernel
                   );
   Print (
-         L"linux: unpack -> 0x%lx, %u pages %r\r\n",
+         L"linux: unpack buffer=0x%lx bytes=0x%x pages=0x%lx status=%r\r\n",
          (UINT64)(UINTN)Kernel,
-         (UINTN)Pages,
+         (UINTN)KernelSize,
+         (UINT64)Pages,
          Status
          );
   if (EFI_ERROR (Status) || (Kernel == NULL)) {
     Print (L"linux: no room for the image\r\n");
-    return;
+    goto Cleanup;
   }
   if (ScratchSize != 0) {
     Scratch = AllocatePool (ScratchSize);
     if (Scratch == NULL) {
-      Print (L"linux: no room for scratch\r\n");
-      return;
+      Print (L"linux: no room for scratch bytes=0x%x\r\n", (UINTN)ScratchSize);
+      goto Cleanup;
     }
   }
 
@@ -1157,16 +1748,54 @@ A54xLinuxStart (
              Kernel,
              Scratch
              );
-  Print (L"linux: unpacked %r\r\n", Status);
-
-  if (*(UINT16 *)Kernel != 0x5A4D) {
-    Print (L"linux: no MZ in unpacked image\r\n");
-    return;
+  Print (L"linux: unpack status=%r\r\n", Status);
+  if (EFI_ERROR (Status)) {
+    goto Cleanup;
   }
 
-  if (*(UINT32 *)((UINTN)Kernel + 0x38) != ARM64_IMAGE_MAGIC) {
-    Print (L"linux: no arm64 magic in unpacked image\r\n");
-    return;
+  if (*(UINT16 *)Kernel != EFI_IMAGE_DOS_SIGNATURE) {
+    Print (L"linux: decompressed image missing MZ signature\r\n");
+    Status = EFI_LOAD_ERROR;
+    goto Cleanup;
+  }
+
+  PeOffset = *(UINT32 *)((UINT8 *)Kernel + OFFSET_OF (EFI_IMAGE_DOS_HEADER, e_lfanew));
+  if ((KernelSize < sizeof (EFI_IMAGE_DOS_HEADER)) ||
+      (PeOffset > (KernelSize - sizeof (EFI_IMAGE_NT_HEADERS64))) ||
+      (*(UINT32 *)((UINT8 *)Kernel + PeOffset) != EFI_IMAGE_NT_SIGNATURE))
+  {
+    Print (L"linux: PE header offset/signature invalid offset=0x%x\r\n", (UINTN)PeOffset);
+    Status = EFI_LOAD_ERROR;
+    goto Cleanup;
+  }
+
+  PeHeaders = (EFI_IMAGE_NT_HEADERS64 *)((UINT8 *)Kernel + PeOffset);
+  if ((PeHeaders->FileHeader.Machine != EFI_IMAGE_MACHINE_AARCH64) ||
+      (PeHeaders->FileHeader.SizeOfOptionalHeader < sizeof (EFI_IMAGE_OPTIONAL_HEADER64)) ||
+      (PeHeaders->OptionalHeader.Magic != EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC) ||
+      (PeHeaders->OptionalHeader.SizeOfImage == 0) ||
+      (PeHeaders->OptionalHeader.AddressOfEntryPoint >= PeHeaders->OptionalHeader.SizeOfImage))
+  {
+    Print (L"linux: PE invalid machine=0x%x magic=0x%x entry-rva=0x%x image-size=0x%x buffer=0x%x\r\n",
+           (UINTN)PeHeaders->FileHeader.Machine,
+           (UINTN)PeHeaders->OptionalHeader.Magic,
+           (UINTN)PeHeaders->OptionalHeader.AddressOfEntryPoint,
+           (UINTN)PeHeaders->OptionalHeader.SizeOfImage,
+           (UINTN)KernelSize);
+    Status = EFI_LOAD_ERROR;
+    goto Cleanup;
+  }
+
+  KernelEntry = (UINT64)(UINTN)Kernel + PeHeaders->OptionalHeader.AddressOfEntryPoint;
+  Print (L"linux: EFI PE machine=AARCH64 entry-rva=0x%x file-buffer-entry=0x%lx SizeOfImage=0x%x\r\n",
+         (UINTN)PeHeaders->OptionalHeader.AddressOfEntryPoint,
+         KernelEntry,
+         (UINTN)PeHeaders->OptionalHeader.SizeOfImage);
+
+  if (*(UINT32 *)((UINT8 *)Kernel + 0x38) != ARM64_IMAGE_MAGIC) {
+    Print (L"linux: no arm64 Image magic at +0x38\r\n");
+    Status = EFI_LOAD_ERROR;
+    goto Cleanup;
   }
 
   // 0x2700000 for this kernel. Anything else means the stream unpacked short
@@ -1187,8 +1816,44 @@ A54xLinuxStart (
   PaintReadout (Found);
   HoldFor (6);
 
+  for (TableIndex = 0; TableIndex < gST->NumberOfTableEntries; TableIndex++) {
+    if (CompareGuid (&gST->ConfigurationTable[TableIndex].VendorGuid, &mFdtTableGuid)) {
+      PreviousFdtTable = gST->ConfigurationTable[TableIndex].VendorTable;
+      PreviousFdtTablePresent = TRUE;
+      break;
+    }
+  }
+
+  PreviousFdtTable = NULL;
+  PreviousFdtTablePresent = FALSE;
+  for (TableIndex = 0; TableIndex < gST->NumberOfTableEntries; TableIndex++) {
+    if (CompareGuid (&gST->ConfigurationTable[TableIndex].VendorGuid, &mFdtTableGuid)) {
+      PreviousFdtTable = gST->ConfigurationTable[TableIndex].VendorTable;
+      PreviousFdtTablePresent = TRUE;
+      break;
+    }
+  }
+
   Status = gBS->InstallConfigurationTable (&mFdtTableGuid, (VOID *)(UINTN)mDtbBase);
-  Print (L"linux: fdt table %r\r\n", Status);
+  Print (L"linux: install FDT configuration table address=0x%lx bytes=0x%lx status=%r\r\n",
+         mDtbBase, FdtSize, Status);
+  if (EFI_ERROR (Status)) {
+    goto Cleanup;
+  }
+  FdtTableInstalled = TRUE;
+
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_NOTIFY,
+                  ExitBootServicesFailureNotify,
+                  NULL,
+                  &gEventExitBootServicesFailedGuid,
+                  &ExitBootServicesFailedEvent
+                  );
+  if (EFI_ERROR (Status)) {
+    Print (L"linux: could not install ExitBootServices-failed observer %r\r\n", Status);
+    ExitBootServicesFailedEvent = NULL;
+  }
 
   //
   // v13.28: navy = the FDT table is installed and LoadImage is next. Nothing
@@ -1198,6 +1863,7 @@ A54xLinuxStart (
   PaintScreen (0x00, 0x20, 0xA0);
   HoldFor (3);
 
+  KernelHandle = NULL;
   Status = gBS->LoadImage (
                   FALSE,
                   gImageHandle,
@@ -1206,24 +1872,40 @@ A54xLinuxStart (
                   KernelSize,
                   &KernelHandle
                   );
-  Print (L"linux: LoadImage %r\r\n", Status);
+  Print (L"linux: LoadImage source=0x%lx source-size=0x%x handle=0x%lx status=%r\r\n",
+         (UINT64)(UINTN)Kernel, (UINTN)KernelSize, (UINT64)(UINTN)KernelHandle, Status);
   if (EFI_ERROR (Status)) {
     // dark red: LoadImage refused the unpacked image - the kernel never ran
-    Print (L"linux: DARK RED - LoadImage refused 0x%lx bytes\r\n", (UINTN)KernelSize);
+    Print (L"linux: DARK RED - LoadImage refused the AArch64 EFI image\r\n");
     PaintScreen (0x60, 0x00, 0x00);
     HoldFor (20);
-    return;
+    goto Cleanup;
   }
+  KernelHandleLoaded = TRUE;
 
+  LoadedImage = NULL;
   SubStatus = gBS->HandleProtocol (
                     KernelHandle,
                     &gEfiLoadedImageProtocolGuid,
                     (VOID **)&LoadedImage
                     );
-  if (!EFI_ERROR (SubStatus)) {
-    LoadedImage->LoadOptionsSize = (UINT32)sizeof (CmdLine);
-    LoadedImage->LoadOptions     = CmdLine;
+  Print (L"linux: HandleProtocol(LoadedImage) %r interface=0x%lx\r\n",
+         SubStatus, (UINT64)(UINTN)LoadedImage);
+  if (EFI_ERROR (SubStatus) || (LoadedImage == NULL)) {
+    Status = EFI_ERROR (SubStatus) ? SubStatus : EFI_NOT_FOUND;
+    goto Cleanup;
   }
+
+  LoadedImage->LoadOptionsSize = (UINT32)sizeof (CmdLine);
+  LoadedImage->LoadOptions     = CmdLine;
+  Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
+         (UINTN)LoadedImage->LoadOptionsSize, CmdLine);
+  Print (L"linux: LoadedImage imagebase=0x%lx size=0x%lx entry=0x%lx code-type=%u data-type=%u\r\n",
+         (UINT64)(UINTN)LoadedImage->ImageBase,
+         (UINT64)LoadedImage->ImageSize,
+         (UINT64)(UINTN)LoadedImage->ImageBase + PeHeaders->OptionalHeader.AddressOfEntryPoint,
+         (UINTN)LoadedImage->ImageCodeType,
+         (UINTN)LoadedImage->ImageDataType);
 
   Print (L"linux: YELLOW, then StartImage\r\n");
   Status = PaintScreen (0xE0, 0xD0, 0x00);
@@ -1231,24 +1913,84 @@ A54xLinuxStart (
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
 
-  Print (L"linux: YELLOW - fill(Y) %r, StartImage now\r\n", Status);
+  Print (L"linux: YELLOW - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
+  Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
+         Status, (UINTN)mExitBootServicesFailureObserved);
+  if (mExitBootServicesFailureObserved != 0) {
+    Print (L"linux: EFI emitted ExitBootServices-failed event; kernel stub returned to firmware\r\n");
+  } else {
+    Print (L"linux: no observed ExitBootServices-failed event; return may precede EBS or observer may be unavailable\r\n");
+  }
 
-  // Getting here means the kernel did NOT take the machine: the arm64 stub
-  // returned instead of leaving through ExitBootServices. Red plus that status
-  // is the answer; a panel that is not red means the kernel is running.
+  // Keep returning to BDS/Shell when the stub returns; the banner and status
+  // make the returned stage explicit without claiming why it returned.
   PaintScreen (0xE0, 0x10, 0x10);
   if (gST->ConOut != NULL) {
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
   }
+  Print (L"linux: RED - EFI stub returned from StartImage: %r\r\n", Status);
 
-  Print (L"linux: RED - StartImage returned %r\r\n", Status);
+Cleanup:
+  if (KernelHandleLoaded && (KernelHandle != NULL)) {
+    SubStatus = gBS->UnloadImage (KernelHandle);
+    Print (L"linux: UnloadImage handle=0x%lx status=%r\r\n",
+           (UINT64)(UINTN)KernelHandle, SubStatus);
+    KernelHandleLoaded = FALSE;
+  }
+
+  if (FdtTableInstalled) {
+    SubStatus = gBS->InstallConfigurationTable (
+                  &mFdtTableGuid,
+                  PreviousFdtTablePresent ? PreviousFdtTable : NULL
+                  );
+    Print (L"linux: restore prior FDT configuration table present=%u address=0x%lx status=%r\r\n",
+           (UINTN)PreviousFdtTablePresent, (UINT64)(UINTN)PreviousFdtTable, SubStatus);
+  }
+
+  if (ExitBootServicesFailedEvent != NULL) {
+    gBS->CloseEvent (ExitBootServicesFailedEvent);
+  }
+
+  if (Scratch != NULL) {
+    FreePool (Scratch);
+  }
+
+  if (Kernel != NULL) {
+    gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Kernel, Pages);
+  }
+
+  if (EFI_ERROR (Status)) {
+    PaintScreen (0x60, 0x00, 0x00);
+    if (gST->ConOut != NULL) {
+      gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
+    }
+    Print (L"linux: handoff stopped before kernel launch: %r\r\n", Status);
+  }
+
+  Print (L"linux: handoff cleanup complete; BDS fallback remains available, final-status=%r\r\n",
+         Status);
+  return Status;
 }
 
 /**
-  Entry point: arm the EndOfDxe notification. Nothing is done at dispatch
-  time - the console and the GOP do not exist yet.
+  Publish the handoff protocol for the BDS application-context launcher.
 **/
+STATIC
+EFI_STATUS
+EFIAPI
+A54xLinuxProtocolStart (
+  IN RENEGADE_A54X_LINUX_BOOT_PROTOCOL  *This
+  )
+{
+  (VOID)This;
+  return A54xLinuxStart ();
+}
+
+STATIC RENEGADE_A54X_LINUX_BOOT_PROTOCOL  mA54xLinuxBootProtocol = {
+  A54xLinuxProtocolStart
+};
+
 EFI_STATUS
 EFIAPI
 A54xLinuxDxeEntry (
@@ -1257,19 +1999,15 @@ A54xLinuxDxeEntry (
   )
 {
   EFI_STATUS  Status;
-  EFI_EVENT   Event;
 
-  Event = NULL;
-  Status = gBS->CreateEventEx (
-                  EVT_NOTIFY_SIGNAL,
-                  TPL_CALLBACK,
-                  A54xLinuxStart,
-                  NULL,
-                  &gEfiEndOfDxeEventGroupGuid,
-                  &Event
+  Status = gBS->InstallProtocolInterface (
+                  &ImageHandle,
+                  &gRenegadeA54xLinuxBootProtocolGuid,
+                  EFI_NATIVE_INTERFACE,
+                  &mA54xLinuxBootProtocol
                   );
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "A54xLinuxDxe: CreateEventEx - %r\n", Status));
+    DEBUG ((DEBUG_ERROR, "A54xLinuxDxe: InstallProtocolInterface - %r\n", Status));
   }
 
   return EFI_SUCCESS;

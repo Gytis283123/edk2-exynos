@@ -84,6 +84,7 @@
   gSimpleInitFileGuid
 
 [Protocols]
+  gRenegadeA54xLinuxBootProtocolGuid
   gEdkiiNonDiscoverableDeviceProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiGraphicsOutputProtocolGuid

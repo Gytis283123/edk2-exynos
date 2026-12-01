@@ -1,5 +1,5 @@
 ## @file
-#  Start the embedded Linux kernel (stock GKI Image) at EndOfDxe.
+#  Publish a BDS-callable embedded Linux kernel handoff protocol.
 #
 #  Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -18,6 +18,11 @@
 
 [Packages]
   MdePkg/MdePkg.dec
+  Platform/RenegadePkg/RenegadePkg.dec
+  ArmPkg/ArmPkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  GPLDrivers/Library/SimpleInit/SimpleInit.dec
 
 [LibraryClasses]
   UefiDriverEntryPoint
@@ -28,13 +33,19 @@
   DebugLib
   MemoryAllocationLib
   UefiDecompressLib
+  FdtLib
+  PcdLib
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid
   gEfiLoadedImageProtocolGuid
+  gRenegadeA54xLinuxBootProtocolGuid
 
 [Guids]
-  gEfiEndOfDxeEventGroupGuid
+  gEventExitBootServicesFailedGuid
+
+[Pcd]
+  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore
 
 [Depex]
   TRUE

@@ -1,0 +1,2 @@
+// A54x Mu-Silicium UEFI splash image. BootLogoLib centers the portrait artwork.
+#image IMG_LOGO A54xLogo.bmp

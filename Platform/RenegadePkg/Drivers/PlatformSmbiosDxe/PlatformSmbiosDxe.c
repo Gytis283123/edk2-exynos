@@ -105,8 +105,8 @@ SMBIOS_TABLE_TYPE0 mBIOSInfoType0 = {
     0xFF, // EmbeddedControllerFirmwareMinorRelease
 };
 
-CHAR8 mBiosVendor[128]  = "Renegade-Project";
-CHAR8 mBiosVersion[128] = "edk2-msm";
+CHAR8 mBiosVendor[128]  = "Mu-Silicium UEFI";
+CHAR8 mBiosVersion[128] = "Galaxy A54 5G (a54x)";
 CHAR8 mBiosDate[12]     = __DATE__;
 
 CHAR8 *mBIOSInfoType0Strings[] = {
@@ -537,7 +537,7 @@ PlatformSmbiosDriverEntryPoint(
 
   // TYPE0 BIOS Information
   AsciiSPrint(
-      mBiosVersion, sizeof(mBiosVersion), "edk2-msm %s",
+      mBiosVersion, sizeof(mBiosVersion), "Mu-Silicium UEFI %s",
       (CHAR16 *)FixedPcdGetPtr(PcdFirmwareVersionString));
   LogSmbiosData(
       (EFI_SMBIOS_TABLE_HEADER *)&mBIOSInfoType0, mBIOSInfoType0Strings, NULL);

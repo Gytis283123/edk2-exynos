@@ -180,6 +180,9 @@
   # Real UART debug console on USI uart0 (gpq0 pads)
   SerialPortLib|Silicon/Samsung/Exynos1380Pkg/Library/SerialPortLib/SerialPortLib.inf
 
+[Components.common]
+  Platform/RenegadePkg/Drivers/A54xLogoDxe/A54xLogoDxe.inf
+
 [LibraryClasses.common.DXE_DRIVER, LibraryClasses.common.UEFI_DRIVER, LibraryClasses.common.UEFI_APPLICATION, LibraryClasses.common.DXE_CORE]
   # Override the framebuffer console with the serial console for these
   # module classes so DEBUG output goes to the UART as well.
