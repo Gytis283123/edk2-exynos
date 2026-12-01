@@ -164,6 +164,27 @@
   a guess: everything is FD + a fixed RVA, and the window is a property of the
   copy, not of where S-Boot happened to put the image.
 
+  v13.34 read the inherited initrd range too strictly: it demanded that
+  linux,initrd-start/-end be #address-cells * 4 bytes wide, and the Samsung
+  tree declares #address-cells = 2 on / while shipping both properties in four
+  bytes - exactly what S-Boot writes and what the kernel reads with
+  of_read_number (prop, len / 4). The handoff returned EFI_LOAD_ERROR with the
+  stage-4 field on screen. v13.35 decodes the value from the property length
+  instead, accepts the zeroed range it leaves behind (initrd_start == 0 is the
+  kernel's "no initramfs"), paints teal between the two copies and the tree
+  parse, and marks a failed exit with a block in the top-right corner.
+
+  v13.36 answers the frame v13.35 flashed: pink stage 7 with that corner block.
+  Stage 7 is the unpack, and the unpack called UefiDecompress() - the UEFI 2.0
+  decoder, mPBit 4 - on a stream that tools/v1336-linux.sh packs with
+  `TianoCompress -e`, which is the Tiano algorithm, mPBit 5. BaseTools proves
+  the mismatch offline: `TianoCompress -d` turns the packed 0x1057968 bytes
+  back into the stock kernel's exact md5 bf8c84be..., while `-d --uefi` emits
+  nothing. The decoder now asks for version 2 (the version-2 entry point lives
+  in the library object this driver already links), and the five checks that
+  can fail between pink and green each count their failure out as red squares
+  at the bottom left, so the next frame names the check and not just "error".
+
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -292,6 +313,26 @@ STATIC UINT64  mKernelBase;
 STATIC UINT64  mDtbBase;
 
 #define ARM64_IMAGE_MAGIC    0x644D5241U              // "ARMd" at 0x38
+
+//
+// v13.36: the packed stream the build produces with `TianoCompress -e` is a
+// Tiano stream (the decoder reads it with mPBit = 5), while UefiDecompress() is
+// the UEFI 2.0 decoder (mPBit = 4). Both algorithms live in the one library
+// object this driver already links - BaseUefiDecompressLib.c:849 dispatches
+// UefiDecompress -> UefiTianoDecompress (..., 1) - but the library class only
+// re-exports the version-1 wrapper, so the version-2 entry point is declared
+// here exactly as that file defines it (no EFIAPI on the definition either).
+// v13.35 called the version-1 decoder on version-2 bytes and stopped at stage 7:
+// `TianoCompress -d` reproduces the stock kernel byte for byte, `-d --uefi`
+// produces nothing at all.
+//
+RETURN_STATUS
+UefiTianoDecompress (
+  IN CONST VOID  *Source,
+  IN OUT VOID    *Destination,
+  IN OUT VOID    *Scratch,
+  IN UINT32      Version
+  );
 
 // v13.23: this used to be a hand-typed literal ending ...81 0b 5d 7a ba db, which
 // is not the EndOfDxe group. CreateEventEx accepted it, nothing ever signalled
@@ -1191,6 +1232,66 @@ PaintFaultMark (
 }
 
 /**
+  Count the failure out on the panel when the unpack block refuses the stream.
+
+  v13.36: five checks sit between the pink stage and the green one, and every one
+  of them jumps straight to Cleanup, where the photo can only show the corner
+  block painted by PaintFaultMark - which says "an error happened" but not
+  where. These red squares are drawn at the bottom left, away from the white
+  stage squares at the top and from the corner block, and their count is the
+  check that failed: 1 the decompressor, 2 the MZ signature, 3 the PE offset,
+  4 the PE header, 5 the arm64 magic at +0x38. Nothing is painted on success.
+**/
+STATIC
+VOID
+PaintFaultIndex (
+  IN UINTN  Index
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL   *Gop;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Red;
+  UINTN                          Size;
+  UINTN                          Step;
+  UINTN                          Top;
+
+  Gop = NULL;
+  if ((Index == 0) ||
+      EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
+      (Gop == NULL) || (Gop->Mode == NULL) || (Gop->Mode->Info == NULL) ||
+      (Gop->Mode->Info->VerticalResolution < 400) ||
+      (Gop->Mode->Info->HorizontalResolution < 480))
+  {
+    return;
+  }
+
+  if (Index > 5) {
+    Index = 5;
+  }
+
+  Size = 120;
+  Step = 160;
+  Top  = (UINTN)Gop->Mode->Info->VerticalResolution - Size - 40;
+  SetMem (&Red, sizeof (Red), 0);
+  Red.Red = 0xF0;
+
+  while (Index > 0) {
+    Gop->Blt (
+           Gop,
+           &Red,
+           EfiBltVideoFill,
+           0,
+           0,
+           40 + (Index - 1) * Step,
+           Top,
+           Size,
+           Size,
+           0
+           );
+    Index--;
+  }
+}
+
+/**
   True for the memory types that are RAM this firmware may read.
 
   EfiMemoryMappedIO, EfiMemoryMappedIOPortSpace, EfiUnusableMemory and
@@ -1764,7 +1865,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.35: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.36: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1775,7 +1876,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.35: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.36: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1786,7 +1887,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.35: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.36: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -1799,7 +1900,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.35: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.36: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1815,7 +1916,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.35: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.36: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1823,7 +1924,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.35: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.36: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1840,13 +1941,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.35: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.36: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.35: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.36: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -1856,7 +1957,7 @@ A54xLinuxStart (
   }
 
 
-  Print (L"A54xLinuxDxe v13.35: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.36: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -1892,7 +1993,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.35: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.36: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -1910,7 +2011,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.35: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.36: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -2071,19 +2172,30 @@ A54xLinuxStart (
   // 3 arguments: source, destination, scratch. There is no size argument at
   // all - Tiano's header carries the uncompressed size, GetInfo() already
   // handed it to us, and the destination below is at least that big.
-  Status = UefiDecompress (
+  //
+  // v13.36: Version 2, the Tiano algorithm. Version 1 is UEFI 2.0 and is what
+  // UefiDecompress() hard-codes; on the stream this build packs it returns
+  // EFI_INVALID_PARAMETER without writing a byte, which is the pink stage-7
+  // frame with the corner fault mark that v13.35 flashed. GetInfo is
+  // version-agnostic (it only reads the two sizes), so the destination and
+  // scratch sizes below are already the ones this decoder needs.
+  //
+  Status = UefiTianoDecompress (
              (VOID *)(UINTN)mKernelBase,
              Kernel,
-             Scratch
+             Scratch,
+             2
              );
   Print (L"linux: unpack status=%r\r\n", Status);
   if (EFI_ERROR (Status)) {
+    PaintFaultIndex (1);
     goto Cleanup;
   }
 
   if (*(UINT16 *)Kernel != EFI_IMAGE_DOS_SIGNATURE) {
     Print (L"linux: decompressed image missing MZ signature\r\n");
     Status = EFI_LOAD_ERROR;
+    PaintFaultIndex (2);
     goto Cleanup;
   }
 
@@ -2094,6 +2206,7 @@ A54xLinuxStart (
   {
     Print (L"linux: PE header offset/signature invalid offset=0x%x\r\n", (UINTN)PeOffset);
     Status = EFI_LOAD_ERROR;
+    PaintFaultIndex (3);
     goto Cleanup;
   }
 
@@ -2111,6 +2224,7 @@ A54xLinuxStart (
            (UINTN)PeHeaders->OptionalHeader.SizeOfImage,
            (UINTN)KernelSize);
     Status = EFI_LOAD_ERROR;
+    PaintFaultIndex (4);
     goto Cleanup;
   }
 
@@ -2123,6 +2237,7 @@ A54xLinuxStart (
   if (*(UINT32 *)((UINT8 *)Kernel + 0x38) != ARM64_IMAGE_MAGIC) {
     Print (L"linux: no arm64 Image magic at +0x38\r\n");
     Status = EFI_LOAD_ERROR;
+    PaintFaultIndex (5);
     goto Cleanup;
   }
 
