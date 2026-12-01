@@ -184,6 +184,15 @@
   in the library object this driver already links), and the five checks that
   can fail between pink and green each count their failure out as red squares
   at the bottom left, so the next frame names the check and not just "error".
+  v13.37 answers the four red squares v13.36 flashed. The count is a check
+  number, and 4 is the optional-header test: it required the full 240-byte
+  PE32+ struct, but an arm64 Image declares only the directories it has - this
+  kernel's optional header is 160 bytes (112-byte fixed part + 6 entries) with
+  NumberOfRvaAndSizes = 6, and BasePeCoff.c accepts exactly that relation:
+  (SizeOfOptionalHeader - 112) == NumberOfRvaAndSizes * 8. So the driver
+  rejected the very image LoadImage accepts, and the decoder was fine - the
+  unpacked bytes really are the stock kernel. The test now mirrors the loader's
+  rule instead of a struct size, and prints what it saw.
 
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -1708,6 +1717,7 @@ A54xLinuxStart (
   UINT32                      ImageSize;
   UINTN                       Pages;
   UINT32                      PeOffset;
+  UINT32                      OptionalWithoutDirs;
   EFI_IMAGE_NT_HEADERS64     *PeHeaders;
   UINT64                      KernelEntry;
   UINT64                      FdtSize;
@@ -1865,7 +1875,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.36: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.37: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -1876,7 +1886,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.36: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.37: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -1887,7 +1897,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.36: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.37: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -1900,7 +1910,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.36: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.37: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -1916,7 +1926,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.36: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.37: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -1924,7 +1934,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.36: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.37: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -1941,13 +1951,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.36: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.37: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.36: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.37: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -1957,7 +1967,7 @@ A54xLinuxStart (
   }
 
 
-  Print (L"A54xLinuxDxe v13.36: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.37: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -1993,7 +2003,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.36: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.37: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2011,7 +2021,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.36: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.37: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -2211,22 +2221,46 @@ A54xLinuxStart (
   }
 
   PeHeaders = (EFI_IMAGE_NT_HEADERS64 *)((UINT8 *)Kernel + PeOffset);
+  //
+  // v13.37: an arm64 Image declares only the data directories it has. This
+  // kernel's optional header is 160 bytes - the 112-byte fixed part plus six
+  // entries - with NumberOfRvaAndSizes = 6, and BasePeCoff.c accepts exactly
+  // that relation: (SizeOfOptionalHeader - 112) == NumberOfRvaAndSizes * 8.
+  // Requiring the full 240-byte struct rejected the kernel the loader was
+  // about to accept; that mismatch is the four red squares v13.36 printed.
+  //
+  OptionalWithoutDirs = (UINT32)(OFFSET_OF (EFI_IMAGE_OPTIONAL_HEADER64, NumberOfRvaAndSizes) +
+                                 sizeof (UINT32));
   if ((PeHeaders->FileHeader.Machine != EFI_IMAGE_MACHINE_AARCH64) ||
-      (PeHeaders->FileHeader.SizeOfOptionalHeader < sizeof (EFI_IMAGE_OPTIONAL_HEADER64)) ||
+      ((UINT32)PeHeaders->FileHeader.SizeOfOptionalHeader < OptionalWithoutDirs) ||
+      (PeHeaders->OptionalHeader.NumberOfRvaAndSizes > EFI_IMAGE_NUMBER_OF_DIRECTORY_ENTRIES) ||
+      (((UINT32)PeHeaders->FileHeader.SizeOfOptionalHeader - OptionalWithoutDirs) !=
+       PeHeaders->OptionalHeader.NumberOfRvaAndSizes * sizeof (EFI_IMAGE_DATA_DIRECTORY)) ||
       (PeHeaders->OptionalHeader.Magic != EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC) ||
       (PeHeaders->OptionalHeader.SizeOfImage == 0) ||
       (PeHeaders->OptionalHeader.AddressOfEntryPoint >= PeHeaders->OptionalHeader.SizeOfImage))
   {
-    Print (L"linux: PE invalid machine=0x%x magic=0x%x entry-rva=0x%x image-size=0x%x buffer=0x%x\r\n",
+    Print (
+           L"linux: PE invalid machine=0x%x magic=0x%x opt-header=0x%x dirs=%u entry-rva=0x%x image-size=0x%x buffer=0x%x\r\n",
            (UINTN)PeHeaders->FileHeader.Machine,
            (UINTN)PeHeaders->OptionalHeader.Magic,
+           (UINTN)PeHeaders->FileHeader.SizeOfOptionalHeader,
+           (UINTN)PeHeaders->OptionalHeader.NumberOfRvaAndSizes,
            (UINTN)PeHeaders->OptionalHeader.AddressOfEntryPoint,
            (UINTN)PeHeaders->OptionalHeader.SizeOfImage,
-           (UINTN)KernelSize);
+           (UINTN)KernelSize
+           );
     Status = EFI_LOAD_ERROR;
     PaintFaultIndex (4);
     goto Cleanup;
   }
+  Print (
+         L"linux: PE accepted machine=AARCH64 opt-header=0x%x dirs=%u entry-rva=0x%x image-size=0x%x\r\n",
+         (UINTN)PeHeaders->FileHeader.SizeOfOptionalHeader,
+         (UINTN)PeHeaders->OptionalHeader.NumberOfRvaAndSizes,
+         (UINTN)PeHeaders->OptionalHeader.AddressOfEntryPoint,
+         (UINTN)PeHeaders->OptionalHeader.SizeOfImage
+         );
 
   KernelEntry = (UINT64)(UINTN)Kernel + PeHeaders->OptionalHeader.AddressOfEntryPoint;
   Print (L"linux: EFI PE machine=AARCH64 entry-rva=0x%x file-buffer-entry=0x%lx SizeOfImage=0x%x\r\n",
