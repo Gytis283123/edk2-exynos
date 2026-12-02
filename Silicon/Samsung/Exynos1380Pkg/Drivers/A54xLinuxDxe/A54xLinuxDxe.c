@@ -210,6 +210,16 @@
   the region is touched, so a read that faults names itself in the photo
   instead of blanking the panel as v13.10 did.
 
+  v13.39 answers the two things v13.38 could not: the kernel had nothing to run
+  and the log screen was shown too early to be photographed. The image now
+  carries an initramfs - tools/linux-init, a 2 KiB freestanding ARM64 init that
+  mounts proc/sys/dev and writes heartbeat lines to the ram console - at
+  INITRD_RVA inside its own PE tail; the tree the kernel parses gets
+  /chosen linux,initrd-start/end pointing at it, and SetFdtInitrdRange proves
+  the range by reading it back the way the kernel will. The log screen moved
+  from the first step to the last step before StartImage and holds 45 seconds,
+  so a photo taken after the ladder shows either the previous boot's kernel log
+  or the yellow frame that follows it - never a stage that has already passed.
   Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -316,6 +326,9 @@ STATIC_ASSERT (
 #define FD_TO_ESP            (0x00700000U)   // ESP_RVA    (0x00711000) - FD_RVA
 #define FD_TO_KERNEL         (0x0107F000U)   // KERNEL_RVA (0x01090000) - FD_RVA
 #define FD_TO_DTB            (0x020FF000U)   // DTB_RVA    (0x02110000) - FD_RVA
+#define FD_TO_INITRD_LEN     (0x0216EF00U)   // INITRD_LEN_RVA (0x0217FF00) - FD_RVA
+#define FD_TO_INITRD         (0x0216F000U)   // INITRD_RVA     (0x02180000) - FD_RVA
+#define INITRD_SLOT_SIZE     (0x00040000U)   // initramfs window, PE tail ends 0x21C0000
 
 //
 // The FV header starts with 16 bytes of ZeroVector, then the signature.
@@ -605,6 +618,103 @@ ClearFdtInitrdRange (
              &HasInitrd
              );
   if (EFI_ERROR (Status) || HasInitrd) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
+  Point /chosen linux,initrd-start/end at the initramfs this image carries.
+
+  v13.39: v13.34..v13.38 cleared the inherited range because the image shipped no
+  initramfs, so the kernel that this handoff started had nothing to run /init
+  from and stopped at the root mount - a place the panel cannot describe. The
+  image now carries tools/linux-init/initramfs.cpio.gz inside its own PE tail,
+  and the tree the kernel parses has to say so.
+
+  The property width is whatever the tree already has (4 or 8 bytes).
+  #address-cells is deliberately not consulted: see ReadFdtAddressByLength for
+  why - sboot-fdt-recovery.dtb declares 2 cells on / and still ships 4-byte
+  initrd properties, and the kernel sizes the value from the property length.
+  The range is then read back through ReadFdtInitrdRange, the same decoder the
+  audit uses, so success here means the kernel will see exactly these bytes.
+**/
+STATIC
+EFI_STATUS
+SetFdtInitrdRange (
+  IN VOID    *Fdt,
+  IN UINT64  InitrdStart,
+  IN UINT64  InitrdEnd
+  )
+{
+  EFI_STATUS  Status;
+  INT32       Chosen;
+  INT32       StartLength;
+  INT32       EndLength;
+  fdt32_t     *StartValue;
+  fdt32_t     *EndValue;
+  UINT64      FdtSize;
+  UINT64      Start;
+  UINT64      End;
+  BOOLEAN     HasInitrd;
+
+  if ((InitrdStart < DRAM_BASE) || (InitrdStart >= InitrdEnd) ||
+      (InitrdEnd > DRAM_END))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Chosen = fdt_path_offset ((CONST VOID *)Fdt, "/chosen");
+  if (Chosen < 0) {
+    return EFI_NOT_FOUND;
+  }
+
+  StartValue = (fdt32_t *)(UINTN)fdt_getprop (
+                                   (CONST VOID *)Fdt,
+                                   Chosen,
+                                   "linux,initrd-start",
+                                   &StartLength
+                                   );
+  EndValue   = (fdt32_t *)(UINTN)fdt_getprop (
+                                   (CONST VOID *)Fdt,
+                                   Chosen,
+                                   "linux,initrd-end",
+                                   &EndLength
+                                   );
+  if ((StartValue == NULL) || (EndValue == NULL) ||
+      (StartLength != EndLength) ||
+      ((StartLength != (INT32)sizeof (fdt32_t)) &&
+       (StartLength != (INT32)(2 * sizeof (fdt32_t)))))
+  {
+    return EFI_UNSUPPORTED;
+  }
+
+  //
+  // Big-endian cells, same width as the property this tree shipped with.
+  //
+  if (StartLength == (INT32)sizeof (fdt32_t)) {
+    StartValue[0] = (fdt32_t)SwapBytes32 ((UINT32)InitrdStart);
+    EndValue[0]   = (fdt32_t)SwapBytes32 ((UINT32)InitrdEnd);
+  } else {
+    StartValue[0] = (fdt32_t)SwapBytes32 ((UINT32)RShiftU64 (InitrdStart, 32));
+    StartValue[1] = (fdt32_t)SwapBytes32 ((UINT32)InitrdStart);
+    EndValue[0]   = (fdt32_t)SwapBytes32 ((UINT32)RShiftU64 (InitrdEnd, 32));
+    EndValue[1]   = (fdt32_t)SwapBytes32 ((UINT32)InitrdEnd);
+  }
+
+  Status = ReadFdtInitrdRange (
+             (CONST VOID *)Fdt,
+             mDtbBase,
+             (UINT64)DTB_SIZE,
+             &FdtSize,
+             &Start,
+             &End,
+             &HasInitrd
+             );
+  if (EFI_ERROR (Status) || !HasInitrd ||
+      (Start != InitrdStart) || (End != InitrdEnd))
+  {
     return EFI_DEVICE_ERROR;
   }
 
@@ -1995,7 +2105,7 @@ DumpSecLog (
     Y += (8 * Scale) + 8;
   }
 
-  HoldFor (25);
+  HoldFor (45);
 }
 
 
@@ -2102,6 +2212,7 @@ A54xLinuxStart (
   UINT64                      FdtSize;
   UINT64                      InitrdStart;
   UINT64                      InitrdEnd;
+  UINT32                      InitrdSize;
   EFI_STATUS                  FdtStatus;
   UINT64                      LiveFdtAddress;
   UINT64                      LiveFdtSize;
@@ -2254,7 +2365,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.38: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.39: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -2265,7 +2376,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.38: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.39: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -2276,7 +2387,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.38: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.39: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -2289,7 +2400,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.38: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.39: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -2305,7 +2416,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.38: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.39: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -2313,7 +2424,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.38: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.39: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -2330,13 +2441,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.38: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.39: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.38: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.39: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -2346,16 +2457,11 @@ A54xLinuxStart (
   }
 
   //
-  // v13.38: before a single stage is painted, show what the kernel said on the
-  // boot before this one. The yellow frame v13.37 flashed is stage 11, so the
-  // handoff is proven and the kernel is the only remaining witness; its console
-  // is the ram console in DRAM at 0x91200000, which this window reads and paints
-  // (see DumpSecLog). Nothing below changes: the same ladder follows, so the
-  // yellow frame stays reachable behind this screen.
+  // v13.39: the ram-console screen moved to the last step before StartImage
+  // (above PaintStage(..., 11)), where a photo taken seconds after boot can
+  // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  DumpSecLog ();
-
-  Print (L"A54xLinuxDxe v13.38: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.39: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -2391,7 +2497,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.38: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.39: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2409,7 +2515,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.38: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.39: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -2492,18 +2598,54 @@ A54xLinuxStart (
   }
 
   //
-  // v13.34: the image this boot hands over carries no initramfs, so the range
-  // the bootloader left in /chosen must not survive into it.
+  // v13.39: hand the kernel an initramfs that can run /init. The image carries
+  // it inside its own PE tail at INITRD_RVA, with a 4-byte little-endian length
+  // stamp one page below the first byte of the slot (written by
+  // tools/linux-init/mkinitramfs.py), so the length travels with the payload
+  // instead of being a build-time constant that can go stale. The slot must sit
+  // above the DTB destination and inside the Reserved payload row, or the kernel
+  // would be pointed at memory either this driver or the kernel itself reuses.
   //
-  Status = ClearFdtInitrdRange ((VOID *)(UINTN)mDtbBase);
-  if (EFI_ERROR (Status)) {
-    Print (L"linux: inherited initrd range not cleared %r\r\n", Status);
-  } else if (InitrdRangeValid) {
+  InitrdSize  = *(UINT32 *)(UINTN)(mFdBase + (UINT64)FD_TO_INITRD_LEN);
+  InitrdStart = mFdBase + (UINT64)FD_TO_INITRD;
+  InitrdEnd   = InitrdStart + (UINT64)InitrdSize;
+  if ((InitrdSize > 0x100) &&
+      (InitrdSize <= (UINT32)INITRD_SLOT_SIZE) &&
+      (*(UINT16 *)(UINTN)InitrdStart == 0x8B1F) &&
+      (InitrdStart >= (PAYLOAD_WINDOW_DTB + (UINT64)DTB_SIZE)) &&
+      (InitrdEnd <= PAYLOAD_WINDOW_END))
+  {
+    Status = SetFdtInitrdRange ((VOID *)(UINTN)mDtbBase, InitrdStart, InitrdEnd);
     Print (
-           L"linux: inherited initrd [0x%lx,0x%lx) cleared from our tree\r\n",
+           L"linux: initramfs [0x%lx,0x%lx) bytes=0x%x installed %r\r\n",
            InitrdStart,
-           InitrdEnd
+           InitrdEnd,
+           (UINTN)InitrdSize,
+           Status
            );
+    if (EFI_ERROR (Status)) {
+      //
+      // Six squares: the tree the kernel parses could not be pointed at the
+      // initramfs this image shipped, so do not start the kernel with a tree
+      // that disagrees with the payload.
+      //
+      PaintSquares (6);
+      HoldFor (15);
+      goto Cleanup;
+    }
+    InitrdRangeValid = TRUE;
+  } else {
+    Print (
+           L"linux: no usable initramfs stamp at 0x%lx (size 0x%x) - clearing\r\n",
+           mFdBase + (UINT64)FD_TO_INITRD_LEN,
+           (UINTN)InitrdSize
+           );
+    InitrdStart = 0;
+    InitrdEnd   = 0;
+    Status      = ClearFdtInitrdRange ((VOID *)(UINTN)mDtbBase);
+    if (EFI_ERROR (Status)) {
+      Print (L"linux: inherited initrd range not cleared %r\r\n", Status);
+    }
     InitrdRangeValid = FALSE;
   }
 
@@ -2773,6 +2915,14 @@ A54xLinuxStart (
          (UINTN)LoadedImage->ImageCodeType,
          (UINTN)LoadedImage->ImageDataType);
 
+  //
+  // v13.39: the last moment at which the firmware still owns the panel, so the
+  // only moment at which the previous boot's kernel log can be shown.
+  // DumpSecLog paints it for 45 seconds; the yellow stage is repainted after
+  // the hold, so a late photo still reads "StartImage was called" and an early
+  // one reads the kernel's own last words.
+  //
+  DumpSecLog ();
   Print (L"linux: YELLOW, then StartImage\r\n");
   Status = PaintStage (0xE0, 0xD0, 0x00, 11);
   if (gST->ConOut != NULL) {
