@@ -2799,6 +2799,31 @@ HoldFor (
   }
 }
 
+/**
+Append the decimal form of `Value` at `*Used`, keeping the buffer terminated.
+**/
+STATIC
+VOID
+AppendUint (
+ IN OUT CHAR16 *Buffer,
+ IN OUT UINTN *Used,
+ IN UINT64 Value
+ )
+{
+ CHAR16 Local[24];
+ UINTN Count;
+
+ Count = 0;
+ do {
+ Local[Count++] = (CHAR16)(L'0' + (Value % 10));
+ Value = Value / 10;
+ } while (Value != 0);
+ while (Count != 0) {
+ Buffer[(*Used)++] = Local[--Count];
+ }
+ Buffer[*Used] = 0;
+}
+
 STATIC
 EFI_STATUS
 A54xLinuxStart (
@@ -2846,8 +2871,8 @@ A54xLinuxStart (
   // EFI_LOADED_IMAGE_PROTOCOL.LoadOptions is a UTF-16 string. The arm64
   // EFI stub reads it as u16 and converts it to the Linux command line; a
   // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
-  CHAR16                      CmdLine[] =
-    L"console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
+  CHAR16                      CmdLine[640] =
+    L"memblock=debug console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
@@ -2855,6 +2880,21 @@ A54xLinuxStart (
     L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C "
   //
 
+// v13.53: carry the EFI memory map's shape in the command line. v13.52 asks
+// memblock for its dump, but that dump scrolls off the one screenful a fault
+// leaves behind. The kernel echoes the command line a few lines above the
+// fault, so "a54xmap=n<descriptors>/b<MiB below 4 GiB>/a<MiB above 4 GiB>"
+// is the fact that survives any crash: whether firmware itself offers the
+// high memory the kernel's allocator walked into.
+//
+// v13.52: measure the memory the kernel actually sees. The v13.51 tree lists
+// only the four banks below 4 GiB, yet the panel still faults at
+// 0xFFFFFF897EC00298 in unmap_pages_pte_range, while the memory accounting
+// moved (free 1739360K -> 42860K). So the story above is still a guess.
+// memblock=debug dumps memory[] and reserved[] during setup_arch, before the
+// crash: its last dump is what the panel shows, and it says whether this tree
+// is the one being read and which region the table page came from.
+//
 // v13.51: the tree stops offering memory the kernel cannot keep. v13.50's
 // screen is the measurement: the kernel ran with 1.92 GiB - Total pages
 // 516096, Memory: 1739360K/2019208K - while the packaged tree still listed
@@ -3030,7 +3070,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.51: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.53: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3041,7 +3081,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.51: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.53: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3052,7 +3092,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.51: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.53: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3066,7 +3106,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.51: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.53: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3082,7 +3122,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.51: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.53: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3090,7 +3130,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.51: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.53: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3107,13 +3147,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.51: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.53: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.51: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.53: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3127,7 +3167,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.51: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.53: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3163,7 +3203,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.51: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.53: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3181,7 +3221,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.51: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.53: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3574,7 +3614,79 @@ A54xLinuxStart (
 
   LoadedImage->LoadOptionsSize = (UINT32)sizeof (CmdLine);
   LoadedImage->LoadOptions     = CmdLine;
-  Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
+   //
+ // v13.53: the fault screen keeps one screenful and the EFI map is the fact
+ // the memory question needs, so its summary rides in the command line: the
+ // kernel prints that line a few lines above the fault. n = descriptors,
+ // b = conventional MiB below 4 GiB, a = conventional MiB above 4 GiB.
+ //
+ {
+  EFI_MEMORY_DESCRIPTOR *DigestEntry;
+  UINTN DigestSize;
+  UINTN DigestDescriptorSize;
+  UINT32 DigestDescriptorVersion;
+  UINTN DigestKey;
+  UINTN DigestCount;
+  UINTN DigestIndex;
+  UINT64 DigestBelow;
+  UINT64 DigestAbove;
+  UINTN CmdLength;
+  CONST CHAR16 *DigestTag;
+
+  DigestSize = sizeof (mMemoryMapStorage);
+  DigestDescriptorSize = sizeof (EFI_MEMORY_DESCRIPTOR);
+  DigestDescriptorVersion = 0;
+  DigestKey = 0;
+  DigestCount = 0;
+  DigestBelow = 0;
+  DigestAbove = 0;
+  if (!EFI_ERROR (gBS->GetMemoryMap (
+                    &DigestSize,
+                    (EFI_MEMORY_DESCRIPTOR *)mMemoryMapStorage,
+                    &DigestKey,
+                    &DigestDescriptorSize,
+                    &DigestDescriptorVersion
+                    )))
+  {
+   DigestCount = DigestSize / DigestDescriptorSize;
+   for (DigestIndex = 0; DigestIndex < DigestCount; DigestIndex++) {
+    DigestEntry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mMemoryMapStorage + DigestIndex * DigestDescriptorSize);
+    if (DigestEntry->Type != EfiConventionalMemory) {
+     continue;
+    }
+    if (DigestEntry->PhysicalStart < 0x100000000ULL) {
+     DigestBelow += EFI_PAGES_TO_SIZE (DigestEntry->NumberOfPages);
+    } else {
+     DigestAbove += EFI_PAGES_TO_SIZE (DigestEntry->NumberOfPages);
+    }
+   }
+  }
+  for (CmdLength = 0; CmdLine[CmdLength] != 0; CmdLength++) {
+  }
+  CmdLine[CmdLength++] = L' ';
+  DigestTag = L"a54xmap=n";
+  while (*DigestTag != 0) {
+   CmdLine[CmdLength++] = *DigestTag++;
+  }
+  AppendUint (CmdLine, &CmdLength, (UINT64)DigestCount);
+  DigestTag = L"/b";
+  while (*DigestTag != 0) {
+   CmdLine[CmdLength++] = *DigestTag++;
+  }
+  AppendUint (CmdLine, &CmdLength, DigestBelow >> 20);
+  DigestTag = L"M/a";
+  while (*DigestTag != 0) {
+   CmdLine[CmdLength++] = *DigestTag++;
+  }
+  AppendUint (CmdLine, &CmdLength, DigestAbove >> 20);
+  DigestTag = L"M";
+  while (*DigestTag != 0) {
+   CmdLine[CmdLength++] = *DigestTag++;
+  }
+  LoadedImage->LoadOptionsSize = (UINT32)((CmdLength + 1) * sizeof (CHAR16));
+  LoadedImage->LoadOptions = CmdLine;
+ }
+Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
          (UINTN)LoadedImage->LoadOptionsSize, CmdLine);
   Print (L"linux: LoadedImage imagebase=0x%lx size=0x%lx entry=0x%lx code-type=%u data-type=%u\r\n",
          (UINT64)(UINTN)LoadedImage->ImageBase,
@@ -3609,7 +3721,7 @@ A54xLinuxStart (
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.51 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.53 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
