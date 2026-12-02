@@ -24,6 +24,24 @@
   Nothing is read from storage: the blobs live in the image's zero
   padding, so the ESP/disk question does not gate this experiment.
 
+v13.47 puts one GiB back into memblock's hands: mem=39G. The v13.46 Oops is
+init_irq_stacks() -> __unmap_node_range() -> unmap_pages_pte_range() faulting
+on x0 = ffffff897ec00298 with the PGD entry above that address reading zero.
+The value is __va(0x9FEC00000) + 0x298, i.e. 8 * 83 past a page-table page at
+the base of the el2_earlymem reservation, the topmost 20 MiB of DRAM bank 2.
+A page there has to be free memory for the allocator to have handed it out, so
+memblock.memory covers it; a covered range is mapped by map_mem(); and the
+mapping the fault names is not there. Those three cannot all be true in this
+kernel, and the cheapest way to find out which one is false is to take the
+chunk away. With the limit at 39 GiB memblock_enforce_memory_limit() deletes
+[0x9C0000000, 0xA00000000) from memblock.memory and from the linear map at
+once, so nothing can be allocated there and nothing can be unmapped there. If
+the Oops moves, the page was a symptom of a linear map with a hole in it; if
+it disappears, the top GiB of DRAM is where the tree and this kernel disagree,
+and the next step is a bank 2 that ends where the kernel thinks it ends.
+loglevel=7 replaces 6 in the same build so the boot prints "Memory:" and says
+out loud how much of the tree survived the limit.
+
  v13.46 removes the mem= cap v13.44 put on the kernel command line. That cap
 ran in arm64_memblock_init(), after the bootloader had already placed data
 above the new limit, and it deletes the tail of DRAM bank 2 from
@@ -2786,7 +2804,7 @@ A54xLinuxStart (
   // EFI stub reads it as u16 and converts it to the Linux command line; a
   // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
   CHAR16                      CmdLine[] =
-    L"console=ram loglevel=6 nokaslr arm64.nomte "
+    L"console=ram loglevel=7 mem=39G nokaslr arm64.nomte "
  L"arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=0 "
     L"lcdtype=8388613 mcd-panel.boot_panel_id=8388613 mcd-panel.board_rev=8 "
@@ -2794,15 +2812,19 @@ A54xLinuxStart (
     // the next boot would have nothing of ours to read back.
     L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C "
   //
-  // v13.46: mem= is gone. v13.44 capped the kernel at 2304M to keep it inside
- // DRAM bank 1, but the cap runs in arm64_memblock_init() after the
- // bootloader and the EFI stub have placed data, and it removes the tail of
- // the tree from memblock.memory, so map_mem() builds no linear alias for it.
- // A page at 0x9FEC00000 - the base of the DTB's el2_earlymem reservation, the
- // last 20 MiB of bank 2 - is exactly what the v13.45 Oops read as
- // ffffff897ec00298: __va(0x9FEC00298), with memstart_addr 0x80000000 and
- // PAGE_OFFSET ffffff8000000000 for VA_BITS=39. Every byte memblock can hand
- // out now has a linear alias, which is the invariant init_irq_stacks()
+ // v13.47: mem=39G. The cap is not there to make the kernel smaller; it is
+ // there to remove the one GiB the v13.45 Oops faulted in. That was
+ // init_irq_stacks() -> __unmap_node_range() -> unmap_pages_pte_range() on
+ // x0 = ffffff897ec00298, which is __va(0x9FEC00000) + 8 * 83: a page-table
+ // page at the base of the DTB's el2_earlymem reservation, the last 20 MiB of
+ // DRAM bank 2, with the PGD entry above it reading zero. A page there can
+ // only reach the allocator if memblock.memory covers it, and a covered range
+ // is mapped by map_mem(), so the mapping the fault names cannot be missing -
+ // unless the top GiB is exactly what this kernel and the tree disagree about.
+ // memblock_enforce_memory_limit() deletes [0x9C0000000, 0xA00000000) from
+ // memblock.memory and from the linear map at once: nothing can be allocated
+ // there and nothing can be unmapped there. Every byte memblock can still
+ // hand out has a linear alias, which is the invariant init_irq_stacks()
  // relies on when it walks init_mm.pgd for the first vmalloc of the boot.
  //
  // v13.43: this kernel has no VT and no DRM driver, so the panel can only
@@ -2935,7 +2957,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.46: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.47: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -2946,7 +2968,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.46: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.47: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -2957,7 +2979,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.46: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.47: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -2971,7 +2993,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.46: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.47: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -2987,7 +3009,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.46: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.47: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -2995,7 +3017,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.46: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.47: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3012,13 +3034,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.46: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.47: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.46: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.47: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3032,7 +3054,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.46: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.47: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3068,7 +3090,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.46: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.47: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3086,7 +3108,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.46: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.47: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3514,7 +3536,7 @@ A54xLinuxStart (
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.46 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.47 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
