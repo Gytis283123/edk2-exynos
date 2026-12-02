@@ -349,7 +349,7 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 // value now - 0x80158000, from the v13.25 readout (see the file header).
 //   ESP header         RVA 0x00711000 -> 0x80869000  (0x43F000 bytes)
 //   compressed kernel  RVA 0x01090000 -> 0x811E8000  (0x1057968 bytes)
-//   device tree        RVA 0x02110000 -> 0x82268000  (0x6C13C bytes)
+//   device tree        RVA 0x02110000 -> 0x82268000  (0x6C064 bytes)
 // The image ends at 0x82318000 and the memory map reserves
 // 0x81140000..0x82340000 for those two payloads. The macros below are what
 // this build EXPECTS; A54xLinuxStart derives the same three addresses from
@@ -367,7 +367,7 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 #define KERNEL_RVA           (0x01090000U)
 #define DTB_RVA              (0x02110000U)
 #define KERNEL_PACKED_SIZE   (0x01057968U)
-#define DTB_SIZE             (0x0006C13CU)
+#define DTB_SIZE             (0x0006C064U)
 
 //
 // v13.27: what actually has to be true at run time. The image moved 0x60000
@@ -2849,11 +2849,25 @@ A54xLinuxStart (
   CHAR16                      CmdLine[] =
     L"console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
-    L"clocksource=arch_sys_counter efi=debug consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
+    L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
     // the next boot would have nothing of ours to read back.
     L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C "
   //
+
+// v13.51: the tree stops offering memory the kernel cannot keep. v13.50's
+// screen is the measurement: the kernel ran with 1.92 GiB - Total pages
+// 516096, Memory: 1739360K/2019208K - while the packaged tree still listed
+// three /memory nodes at 34, 36 and 38 GiB. Between that tree scan and
+// efi_init() those nodes put memblock's top at 0xA0000000, and the page
+// tables built in that window came from the top: 0x9FEC00000 is the base of
+// the el2_earlymem reservation, which is exactly where a top-down allocation
+// stops once that region is reserved. The map the kernel finally keeps ends
+// at 4 GiB, so a table page there has no linear alias and init_irq_stacks()
+// faults on it. This tree carries only the four banks below 4 GiB, so every
+// page the kernel can allocate is inside the map it ends up using. efi=debug
+// is gone again - it prints earlier than the window and scrolled away.
+
 // v13.50: show the map before changing it. The v13.49 stop is a page-table
 // page above the 39G cap read through a linear map that stops at the cap, and
 // the fix depends on where that page came from - Conventional memory the cap
@@ -3016,7 +3030,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.50: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.51: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3027,7 +3041,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.50: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.51: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3038,7 +3052,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.50: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.51: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3052,7 +3066,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.50: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.51: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3068,7 +3082,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.50: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.51: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3076,7 +3090,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.50: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.51: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3093,13 +3107,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.50: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.51: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.50: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.51: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3113,7 +3127,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.50: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.51: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3149,7 +3163,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.50: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.51: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3167,7 +3181,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.50: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.51: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3595,7 +3609,7 @@ A54xLinuxStart (
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.50 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.51 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
