@@ -220,7 +220,22 @@
   from the first step to the last step before StartImage and holds 45 seconds,
   so a photo taken after the ladder shows either the previous boot's kernel log
   or the yellow frame that follows it - never a stage that has already passed.
-  Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
+  v13.40 gives that /init somewhere to live. v13.39's initramfs held a 2 KiB
+static program that could only print; the slot was 256 KiB because the PE was
+sized for the kernel alone, so a real userland did not fit and 256 KiB is also
+the smallest the page table is worth. This build carries a static BusyBox
+(shell, mount, dmesg, cat, ls, tail, sleep) as /bin/busybox, the applet
+symlinks it needs and a /init script instead of the C program, packed by
+tools/linux-init/mkrootfs.py. To make room the PE grows from 0x21C0000 to
+0x2380000 (33.0 -> 35.5 MiB; the v13.6 image that flashed was 40.9 MiB, so the
+partition limit that rejected v13.8 is not in reach): kernel, DTB and the
+0x217FF00 length stamp keep their RVAs, the initramfs slot becomes 2 MiB at
+0x2180000, and everything the driver checks at run time - the Reserved
+payload row 0x81000000..0x82600000 - still contains the tail (it ends at
+0x824D8000). The boot then has a userspace: /init records what it finds,
+including the tail of the kernel's own log, into the ram console, which is the
+screen the next boot paints.
+Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
@@ -257,7 +272,7 @@
 // (Write) operation failed") because the boot partition is smaller. The
 // kernel now sits in the padding between the UEFI heap and the entry RVA
 // 0x02100000 (where make-pe-wrap.py keeps the BootShim copy
-// S-Boot jumps to), so the whole image is 0x21C0000 (33 MiB), below the
+// S-Boot jumps to), so the whole image was 0x21C0000 (33 MiB), below the
 // 40.9 MiB of the v13.6 image that did flash.
 #define PAYLOAD_BASE         ((UINT64)0x80158000)
 #define ESP_RVA              (0x00711000U)
@@ -328,7 +343,7 @@ STATIC_ASSERT (
 #define FD_TO_DTB            (0x020FF000U)   // DTB_RVA    (0x02110000) - FD_RVA
 #define FD_TO_INITRD_LEN     (0x0216EF00U)   // INITRD_LEN_RVA (0x0217FF00) - FD_RVA
 #define FD_TO_INITRD         (0x0216F000U)   // INITRD_RVA     (0x02180000) - FD_RVA
-#define INITRD_SLOT_SIZE     (0x00040000U)   // initramfs window, PE tail ends 0x21C0000
+#define INITRD_SLOT_SIZE      (0x00200000U)   // initramfs window, PE tail ends 0x2380000
 
 //
 // The FV header starts with 16 bytes of ZeroVector, then the signature.
@@ -2365,7 +2380,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.39: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.40: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -2376,7 +2391,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.39: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.40: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -2387,7 +2402,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.39: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.40: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -2400,7 +2415,7 @@ A54xLinuxStart (
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   Print (
-         L"A54xLinuxDxe v13.39: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.40: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -2416,7 +2431,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.39: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.40: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -2424,7 +2439,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.39: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.40: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -2441,13 +2456,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.39: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.40: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.39: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.40: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -2461,7 +2476,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.39: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.40: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -2497,7 +2512,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.39: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.40: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2515,7 +2530,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.39: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.40: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -2598,11 +2613,13 @@ A54xLinuxStart (
   }
 
   //
-  // v13.39: hand the kernel an initramfs that can run /init. The image carries
+  // v13.40: hand the kernel an initramfs that can run /init. The image carries
   // it inside its own PE tail at INITRD_RVA, with a 4-byte little-endian length
   // stamp one page below the first byte of the slot (written by
-  // tools/linux-init/mkinitramfs.py), so the length travels with the payload
-  // instead of being a build-time constant that can go stale. The slot must sit
+  // tools/linux-init/mkrootfs.py), so the length travels with the payload
+  // instead of being a build-time constant that can go stale. 2 MiB, because
+// v13.40 packs a BusyBox userland, not the 2 KiB reporter of v13.39. The slot
+// must sit
   // above the DTB destination and inside the Reserved payload row, or the kernel
   // would be pointed at memory either this driver or the kernel itself reuses.
   //

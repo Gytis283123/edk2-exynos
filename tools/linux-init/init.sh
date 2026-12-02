@@ -1,0 +1,55 @@
+#!/bin/sh
+# A54x initramfs /init -- the first real userland this port runs.
+#
+# Everything it learns is written to the kernel log, because that is the only
+# channel that survives into the next boot: the stock kernel is started with
+# console=ram, so printk records (including writes to /dev/kmsg) land in the
+# Samsung ram console that A54xLinuxDxe reads back at 0x91200000 and paints as
+# the PREV BOOT LOG screen.
+#
+# It must never exit: PID 1 exiting panics the kernel.  It reports, then idles.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+K=/dev/kmsg
+[ -c "$K" ] || K=/dev/console
+
+say() {
+    echo "A54X $*" > "$K" 2>/dev/null
+}
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+say "INIT-1 busybox userland running"
+say "INIT-2 $(uname -srm)"
+say "INIT-3 model: $(cat /proc/device-tree/model 2>/dev/null)"
+say "INIT-4 cmdline: $(cat /proc/cmdline 2>/dev/null)"
+
+# Storage: if the kernel found the UFS controller there are block devices here,
+# and they are what a real root filesystem would be mounted from.
+say "INIT-5 partitions:"
+while read -r line; do
+    say "PART $line"
+done < /proc/partitions
+
+say "INIT-6 devfb: $(ls -d /dev/fb* 2>/dev/null | tr '\n' ' ')"
+say "INIT-7 devdri: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
+say "INIT-8 mounts:"
+while read -r line; do
+    say "MNT $line"
+done < /proc/mounts
+
+# The kernel's own reasons, one line at a time.  Keep it short: the ram console
+# is a 2 MiB window shared with the firmware log this dump is meant to reach.
+say "INIT-9 last kernel messages:"
+dmesg 2>/dev/null | tail -n 28 | while read -r line; do
+    say "KLOG $line"
+done
+
+say "INIT-OK idling"
+
+while true; do
+    sleep 60
+done
