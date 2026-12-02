@@ -235,6 +235,15 @@ payload row 0x81000000..0x82600000 - still contains the tail (it ends at
 0x824D8000). The boot then has a userspace: /init records what it finds,
 including the tail of the kernel's own log, into the ram console, which is the
 screen the next boot paints.
+v13.41 makes that screen a boot logger. Every stage this driver paints is
+also written to one page of DRAM past the PE (0x824D8000 at run time, inside
+the same Reserved row), so the next boot can say how far the boot before got
+even when the kernel said nothing at all: the screen leads with BOOT n /
+PREV m STAGE k, classifies the log it found (USERLAND OK, USERLAND PART,
+KERNEL PANIC, NO WORKING INIT, KERNEL ONLY, NO KERNEL LOG) and paints the
+frame in that class's colour, then holds 120 seconds. The journal is memory,
+not storage: no flash write and no variable store, and a cold boot that
+loses the page reads as FIRST BOOT instead of inventing a stage.
 Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -322,6 +331,23 @@ STATIC_ASSERT (
 // and a third of its height, sized so a phone photo resolves every glyph.
 #define SEC_LOG_LINES        24
 #define SEC_LOG_WIDTH        44
+//
+// v13.41: the boot journal. Every stage this driver paints is also written to
+// one page of DRAM that nothing else in this boot touches: the first page past
+// the PE, 0x824D8000 at run time, still inside the Reserved row the kernel is
+// given (that row ends at 0x82600000). The next boot reads it back and prints
+// how far the boot before got, so "yellow and it stays" stops being ambiguous:
+// stage 11 with no kernel log is a kernel that took the machine, and stage 11
+// with INIT lines is a kernel that ran a userland.
+//
+// It is memory, not storage: no flash write and no variable store are
+// involved. A cold boot that loses the page reads as FIRST BOOT.
+//
+#define BOOT_JOURNAL_MAGIC 0x3130474CU
+#define BOOT_JOURNAL_VERSION 1U
+#define BOOT_JOURNAL_RVA 0x02380000U
+#define FD_TO_JOURNAL (BOOT_JOURNAL_RVA - 0x00011000U)
+
 // v13.12 mode switch. A54xEspDxe publishes the 512-byte A54XESP! header at
 // 0x80869000, the first byte after the FD (0x80169000 + 0x700000); its last
 // field was Reserved and ignored, and tools/mkesp.py writes "LNX1" into it
@@ -1256,6 +1282,18 @@ PaintBand (
   IN UINTN  Height
   );
 
+STATIC
+VOID
+JournalBegin (
+  IN UINT64 FdBase
+  );
+
+STATIC
+VOID
+JournalStage (
+  IN UINTN Stage
+  );
+
 /**
   Paint one stage of the handoff: a full-panel colour, a block in the middle
   if the fill did not land, and the stage number as white squares.
@@ -1277,7 +1315,9 @@ PaintStage (
   UINT32      Expected;
   UINT32      Actual;
 
-  Status = PaintScreen (Red, Green, Blue);
+    JournalStage ((UINTN)Stage);
+
+Status = PaintScreen (Red, Green, Blue);
 
   //
   // A read returns the BLT pixel layout the fill wrote: Blue | Green << 8 |
@@ -1977,6 +2017,182 @@ HoldFor (
 //
 STATIC CHAR8  mSecLogLines[SEC_LOG_LINES][SEC_LOG_WIDTH];
 
+//
+// The journal page and the values read from it. Static for the same reason the
+// log lines are: the read happens before pool allocation, and the write has to
+// stay valid if a later stage fails.
+//
+typedef struct {
+  UINT32 Magic;
+  UINT32 Version;
+  UINT32 BootSeq;
+  UINT32 LastStage;
+  UINT32 Check;
+  UINT32 Pad[3];
+} A54X_BOOT_JOURNAL;
+
+STATIC A54X_BOOT_JOURNAL mJournal;
+STATIC A54X_BOOT_JOURNAL *mJournalPage;
+STATIC BOOLEAN mJournalValid;
+STATIC UINT32 mBootSeq;
+STATIC UINT32 mPrevBootSeq;
+STATIC UINT32 mPrevStage;
+
+STATIC
+UINT32
+JournalCheck (
+  IN CONST A54X_BOOT_JOURNAL *Journal
+  )
+{
+  return Journal->Magic ^ Journal->Version ^
+         (Journal->BootSeq * 0x9E3779B1U) ^
+         (Journal->LastStage * 0x85EBCA6BU) ^
+         0xA54CDE41U;
+}
+
+STATIC
+VOID
+JournalWrite (
+  VOID
+  )
+{
+  if (!mJournalValid || (mJournalPage == NULL)) {
+    return;
+  }
+
+  mJournal.Check = JournalCheck (&mJournal);
+  CopyMem (mJournalPage, &mJournal, sizeof (mJournal));
+}
+
+STATIC
+VOID
+JournalBegin (
+  IN UINT64 FdBase
+  )
+{
+  A54X_BOOT_JOURNAL Previous;
+
+  ZeroMem (&Previous, sizeof (Previous));
+  mJournalPage = (A54X_BOOT_JOURNAL *)(UINTN)(FdBase + (UINT64)FD_TO_JOURNAL);
+  CopyMem (&Previous, mJournalPage, sizeof (Previous));
+
+  mJournalValid = TRUE;
+  if ((Previous.Magic == BOOT_JOURNAL_MAGIC) &&
+      (Previous.Version == BOOT_JOURNAL_VERSION) &&
+      (Previous.BootSeq != 0) &&
+      (Previous.Check == JournalCheck (&Previous)))
+  {
+    mPrevBootSeq = Previous.BootSeq;
+    mPrevStage = Previous.LastStage;
+    mBootSeq = Previous.BootSeq + 1;
+  } else {
+    mPrevBootSeq = 0;
+    mPrevStage = 0;
+    mBootSeq = 1;
+  }
+
+  ZeroMem (&mJournal, sizeof (mJournal));
+  mJournal.Magic = BOOT_JOURNAL_MAGIC;
+  mJournal.Version = BOOT_JOURNAL_VERSION;
+  mJournal.BootSeq = mBootSeq;
+  mJournal.LastStage = 0;
+  JournalWrite ();
+}
+
+STATIC
+VOID
+JournalStage (
+  IN UINTN Stage
+  )
+{
+  if (!mJournalValid) {
+    return;
+  }
+
+  mJournal.LastStage = (UINT32)Stage;
+  JournalWrite ();
+}
+
+STATIC
+UINTN
+AppendText (
+  OUT CHAR8 *Buffer,
+  IN UINTN Size,
+  IN CONST CHAR8 *Text
+  )
+{
+  UINTN Index;
+
+  Index = 0;
+  while ((Text[Index] != 0) && ((Index + 1) < Size)) {
+    Buffer[Index] = Text[Index];
+    Index++;
+  }
+
+  if (Size != 0) {
+    Buffer[Index] = 0;
+  }
+
+  return Index;
+}
+
+STATIC
+UINTN
+AppendNumber (
+  OUT CHAR8 *Buffer,
+  IN UINTN Size,
+  IN UINTN Value
+  )
+{
+  CHAR8 Digits[16];
+  UINTN Count;
+  UINTN Index;
+
+  Count = 0;
+  if (Value == 0) {
+    Digits[Count++] = '0';
+  } else {
+    while ((Value != 0) && (Count < sizeof (Digits))) {
+      Digits[Count++] = (CHAR8)('0' + (Value % 10));
+      Value /= 10;
+    }
+  }
+
+  Index = 0;
+  while ((Index < Count) && ((Index + 1) < Size)) {
+    Buffer[Index] = Digits[Count - 1 - Index];
+    Index++;
+  }
+
+  if (Size != 0) {
+    Buffer[Index] = 0;
+  }
+
+  return Index;
+}
+
+STATIC
+BOOLEAN
+LineContains (
+  IN CONST CHAR8 *Line,
+  IN CONST CHAR8 *Needle
+  )
+{
+  UINTN Index;
+  UINTN Scan;
+
+  for (Index = 0; Line[Index] != 0; Index++) {
+    for (Scan = 0; (Needle[Scan] != 0) && (Line[Index + Scan] == Needle[Scan]); Scan++) {
+    }
+
+    if (Needle[Scan] == 0) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
 /**
   Paint the tail of the previous boot's kernel log.
 
@@ -2023,6 +2239,17 @@ DumpSecLog (
   UINT64                        HeadB;
   UINT64                        Word;
   UINT8                         Char;
+  UINTN Length;
+  UINT8 Red;
+  UINT8 Green;
+  UINT8 Blue;
+  BOOLEAN HasInitOk;
+  BOOLEAN HasInit;
+  BOOLEAN HasPanic;
+  BOOLEAN HasNoInit;
+  BOOLEAN HasKernel;
+  CHAR8 *ClassText;
+  CHAR8 BootLine[48];
 
   Gop = NULL;
   if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
@@ -2051,7 +2278,7 @@ DumpSecLog (
     PaintScreen (0x00, 0x00, 0x00);
     PaintString (24, 60, 3, "PREV BOOT LOG");
     PaintString (24, 200, 3, "NOT RAM PER MAP");
-    HoldFor (15);
+    HoldFor (120);
     return;
   }
 
@@ -2098,29 +2325,99 @@ DumpSecLog (
     LineCount++;
   }
 
-  PaintScreen (0x00, 0x00, 0x00);
-  PaintString (24, 60, 3, "PREV BOOT LOG");
+  //
+  // v13.41: classify what the previous boot left behind, then paint it. The
+  // journal says how far this firmware got; the log says what the kernel did
+  // with the machine afterwards. Each class owns a frame colour, so a photo
+  // answers before any glyph has to be read.
+  //
+  HasInitOk = FALSE;
+  HasInit = FALSE;
+  HasPanic = FALSE;
+  HasNoInit = FALSE;
+  HasKernel = FALSE;
+  Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
+  for (LineNo = 0; LineNo < Shown; LineNo++) {
+    Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES;
+    HasInitOk = (BOOLEAN)(HasInitOk || LineContains (mSecLogLines[Slot], "A54X INIT-OK"));
+    HasInit = (BOOLEAN)(HasInit || LineContains (mSecLogLines[Slot], "A54X INIT-"));
+    HasPanic = (BOOLEAN)(HasPanic || LineContains (mSecLogLines[Slot], "Kernel panic"));
+    HasNoInit = (BOOLEAN)(HasNoInit || LineContains (mSecLogLines[Slot], "No working init"));
+    HasKernel = (BOOLEAN)(HasKernel || LineContains (mSecLogLines[Slot], "Booting Linux"));
+  }
+
+  Red = 0x00;
+  Green = 0x18;
+  Blue = 0x60;
+  ClassText = "NO KERNEL LOG";
+  if (HasInitOk) {
+    Red = 0x00;
+    Green = 0x50;
+    Blue = 0x00;
+    ClassText = "USERLAND OK";
+  } else if (HasInit) {
+    Red = 0x50;
+    Green = 0x38;
+    Blue = 0x00;
+    ClassText = "USERLAND PART";
+  } else if (HasPanic || HasNoInit) {
+    Red = 0x50;
+    Green = 0x00;
+    Blue = 0x00;
+    ClassText = (CHAR8 *)(HasPanic ? "KERNEL PANIC" : "NO WORKING INIT");
+  } else if (HasKernel) {
+    Red = 0x50;
+    Green = 0x44;
+    Blue = 0x00;
+    ClassText = "KERNEL ONLY";
+  }
+
+  PaintScreen (Red, Green, Blue);
+  PaintString (24, 40, 3, "PREV BOOT LOG");
+
+  //
+  // The firmware-side half: which boot this is, which boot the page came
+  // from, and the last stage that boot painted. A cold boot that lost the
+  // page says FIRST BOOT rather than inventing a stage.
+  //
+  Length = AppendText (BootLine, sizeof (BootLine), "BOOT ");
+  Length += AppendNumber (BootLine + Length, sizeof (BootLine) - Length, mBootSeq);
+  if (mPrevBootSeq == 0) {
+    Length += AppendText (BootLine + Length, sizeof (BootLine) - Length, " FIRST BOOT");
+  } else {
+    Length += AppendText (BootLine + Length, sizeof (BootLine) - Length, " PREV ");
+    Length += AppendNumber (BootLine + Length, sizeof (BootLine) - Length, mPrevBootSeq);
+    Length += AppendText (BootLine + Length, sizeof (BootLine) - Length, " STAGE ");
+    Length += AppendNumber (BootLine + Length, sizeof (BootLine) - Length, mPrevStage);
+  }
+
+  PaintString (24, 100, 3, BootLine);
+  PaintString (24, 160, 3, ClassText);
+  if (HasInitOk) {
+    PaintString (24, 210, 2, "the kernel ran /init on the initramfs");
+  }
 
   //
   // Head: the first two words of the window and the two counts, so a photo
   // also says whether the region holds anything at all and how much text the
   // scan could see in it.
   //
-  PaintHex (24, 130, 2, HeadA, 16);
-  PaintHex (24 + 17 * 12, 130, 2, HeadB, 16);
-  PaintHex (24, 180, 2, (UINT64)NonZero, 8);
-  PaintHex (24 + 9 * 12, 180, 2, (UINT64)LineCount, 4);
+  PaintHex (24, 280, 2, HeadA, 16);
+  PaintHex (24 + 17 * 12, 280, 2, HeadB, 16);
+  PaintHex (24, 320, 2, (UINT64)NonZero, 8);
+  PaintHex (24 + 9 * 12, 320, 2, (UINT64)LineCount, 4);
 
   Scale = 3;
-  Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
-  Y     = 240;
+  Y = 370;
   for (LineNo = 0; LineNo < Shown; LineNo++) {
     Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES;
     PaintString (24, Y, Scale, mSecLogLines[Slot]);
     Y += (8 * Scale) + 8;
   }
 
-  HoldFor (45);
+  HoldFor (120);
+  
+
 }
 
 
@@ -2380,7 +2677,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.40: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.41: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -2391,7 +2688,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.40: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.41: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -2402,7 +2699,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.40: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.41: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -2414,8 +2711,9 @@ A54xLinuxStart (
   mEspBase    = mFdBase + (UINT64)FD_TO_ESP;
   mKernelBase = mFdBase + (UINT64)FD_TO_KERNEL;
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
+  JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.40: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.41: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -2431,7 +2729,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.40: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.41: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -2439,7 +2737,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.40: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.41: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -2456,13 +2754,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.40: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.41: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.40: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.41: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -2476,7 +2774,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.40: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.41: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -2512,7 +2810,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.40: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.41: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2530,7 +2828,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.40: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.41: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
