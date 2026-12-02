@@ -2193,6 +2193,179 @@ LineContains (
   return FALSE;
 }
 
+//
+// v13.42: the window is not always a table of 44-column lines. The v13.41
+// photo showed a window full of short printable runs that the fixed decoder
+// painted as noise, so the dump also extracts the literal strings the window
+// holds - ASCII and UTF-16LE - with their offsets. A kernel banner is then
+// found wherever it actually sits, and a photo can be read as text even when
+// the producer is not the kernel console.
+//
+#define SEC_LOG_STRINGS 12
+#define SEC_LOG_STRING_MAX 32
+
+STATIC CHAR8 mSecLogStrings[SEC_LOG_STRINGS][SEC_LOG_STRING_MAX + 16];
+STATIC UINTN mSecLogStringCount;
+STATIC BOOLEAN mLogInitOk;
+STATIC BOOLEAN mLogInit;
+STATIC BOOLEAN mLogPanic;
+STATIC BOOLEAN mLogNoInit;
+STATIC BOOLEAN mLogKernel;
+
+STATIC
+VOID
+AppendHexFixed (
+  IN OUT CHAR8 *Buffer,
+  IN UINTN Digits,
+  IN UINTN Value
+  )
+{
+  UINTN Index;
+
+  for (Index = 0; Index < Digits; Index++) {
+    Buffer[Index] = "0123456789ABCDEF"[(Value >> ((Digits - 1 - Index) * 4)) & 0xF];
+  }
+
+  Buffer[Digits] = 0;
+}
+
+STATIC
+VOID
+NoteMarkers (
+  IN CONST CHAR8 *Text,
+  IN UINTN Length
+  )
+{
+  CHAR8 Temp[SEC_LOG_STRING_MAX + 1];
+  UINTN Index;
+
+  for (Index = 0; (Index < Length) && (Index < SEC_LOG_STRING_MAX); Index++) {
+    Temp[Index] = Text[Index];
+  }
+
+  Temp[Index] = 0;
+  if (LineContains (Temp, "A54X INIT-OK")) {
+    mLogInitOk = TRUE;
+  }
+
+  if (LineContains (Temp, "A54X INIT-")) {
+    mLogInit = TRUE;
+  }
+
+  if (LineContains (Temp, "Kernel panic")) {
+    mLogPanic = TRUE;
+  }
+
+  if (LineContains (Temp, "No working init")) {
+    mLogNoInit = TRUE;
+  }
+
+  if (LineContains (Temp, "Booting Linux")) {
+    mLogKernel = TRUE;
+  }
+}
+
+STATIC
+VOID
+RecordLogString (
+  IN CHAR8 Kind,
+  IN UINTN Offset,
+  IN CONST CHAR8 *Text,
+  IN UINTN Length
+  )
+{
+  UINTN Slot;
+  UINTN Index;
+  CHAR8 *Line;
+
+  Slot = mSecLogStringCount % SEC_LOG_STRINGS;
+  Line = mSecLogStrings[Slot];
+  Line[0] = Kind;
+  Line[1] = '@';
+  AppendHexFixed (Line + 2, 6, Offset);
+  Line[8] = ' ';
+  for (Index = 0; (Index < Length) && (Index < SEC_LOG_STRING_MAX); Index++) {
+    Line[9 + Index] = Text[Index];
+  }
+
+  Line[9 + Index] = 0;
+  mSecLogStringCount++;
+}
+
+STATIC
+VOID
+CollectStrings (
+  VOID
+  )
+{
+  UINTN Base;
+  UINTN Size;
+  UINTN Index;
+  UINTN Run;
+  UINTN Scan;
+  UINT16 Unit;
+  CHAR8 Temp[SEC_LOG_STRING_MAX + 1];
+
+  Base = (UINTN)SEC_LOG_BASE;
+  Size = (UINTN)SEC_LOG_SIZE;
+  mSecLogStringCount = 0;
+  mLogInitOk = FALSE;
+  mLogInit = FALSE;
+  mLogPanic = FALSE;
+  mLogNoInit = FALSE;
+  mLogKernel = FALSE;
+
+  Index = 0;
+  while (Index < Size) {
+    if ((*(UINT8 *)(Base + Index) >= 0x20) && (*(UINT8 *)(Base + Index) <= 0x7E)) {
+      Run = 0;
+      while (((Index + Run) < Size) && (Run < SEC_LOG_STRING_MAX) &&
+             (*(UINT8 *)(Base + Index + Run) >= 0x20) &&
+             (*(UINT8 *)(Base + Index + Run) <= 0x7E)) {
+        Temp[Run] = (CHAR8)*(UINT8 *)(Base + Index + Run);
+        Run++;
+      }
+
+      if (Run >= 8) {
+        RecordLogString ('A', Index, Temp, Run);
+        NoteMarkers (Temp, Run);
+      }
+
+      Index += (Run == 0) ? 1 : Run;
+    } else {
+      Index++;
+    }
+  }
+
+  for (Scan = 0; Scan < 2; Scan++) {
+    Index = Scan;
+    while ((Index + 1) < Size) {
+      Unit = *(UINT16 *)(Base + Index);
+      if ((Unit >= 0x20) && (Unit <= 0x7E)) {
+        Run = 0;
+        while (((Index + 2 * Run + 1) < Size) && (Run < SEC_LOG_STRING_MAX)) {
+          Unit = *(UINT16 *)(Base + Index + 2 * Run);
+          if ((Unit < 0x20) || (Unit > 0x7E)) {
+            break;
+          }
+
+          Temp[Run] = (CHAR8)Unit;
+          Run++;
+        }
+
+        if (Run >= 8) {
+          RecordLogString ('U', Index, Temp, Run);
+          NoteMarkers (Temp, Run);
+        }
+
+        Index += (Run == 0) ? 2 : 2 * Run;
+      } else {
+        Index += 2;
+      }
+    }
+  }
+}
+
 /**
   Paint the tail of the previous boot's kernel log.
 
@@ -2216,6 +2389,10 @@ LineContains (
   least eight real characters to count, and only the last SEC_LOG_LINES
   survive. That keeps whatever the kernel's own format is - and keeps stale
   zeroed DRAM from filling the screen with dots.
+
+v13.42 keeps the table but also walks the whole window for literal runs, so
+a producer that writes UTF-16, or thirty-two-column fragments, is still read
+back as text.
 **/
 STATIC
 VOID
@@ -2326,7 +2503,10 @@ DumpSecLog (
   }
 
   //
-  // v13.41: classify what the previous boot left behind, then paint it. The
+  CollectStrings ();
+
+//
+// v13.41: classify what the previous boot left behind, then paint it. The
   // journal says how far this firmware got; the log says what the kernel did
   // with the machine afterwards. Each class owns a frame colour, so a photo
   // answers before any glyph has to be read.
@@ -2344,6 +2524,16 @@ DumpSecLog (
     HasPanic = (BOOLEAN)(HasPanic || LineContains (mSecLogLines[Slot], "Kernel panic"));
     HasNoInit = (BOOLEAN)(HasNoInit || LineContains (mSecLogLines[Slot], "No working init"));
     HasKernel = (BOOLEAN)(HasKernel || LineContains (mSecLogLines[Slot], "Booting Linux"));
+
+ //
+ // v13.42: a marker anywhere in the window counts, not only inside the
+ // last 24 lines the table kept.
+ //
+ HasInitOk = (BOOLEAN)(HasInitOk || mLogInitOk);
+ HasInit = (BOOLEAN)(HasInit || mLogInit);
+ HasPanic = (BOOLEAN)(HasPanic || mLogPanic);
+ HasNoInit = (BOOLEAN)(HasNoInit || mLogNoInit);
+ HasKernel = (BOOLEAN)(HasKernel || mLogKernel);
   }
 
   Red = 0x00;
@@ -2415,7 +2605,21 @@ DumpSecLog (
     Y += (8 * Scale) + 8;
   }
 
-  HoldFor (120);
+ 
+ //
+ // v13.42: what the window literally holds, so a photo of a window that is
+ // not 44-column text still reads as content instead of noise.
+ //
+ PaintString (24, 1200, 2, "STRINGS A=ascii U=utf16 @offset");
+ Shown = MIN (mSecLogStringCount, (UINTN)SEC_LOG_STRINGS);
+ Y = 1240;
+ for (LineNo = 0; LineNo < Shown; LineNo++) {
+ Slot = ((mSecLogStringCount - Shown) + LineNo) % SEC_LOG_STRINGS;
+ PaintString (24, Y, 2, mSecLogStrings[Slot]);
+ Y += 22;
+ }
+
+ HoldFor (120);
   
 
 }
@@ -2677,7 +2881,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.41: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.42: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -2688,7 +2892,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.41: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.42: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -2699,7 +2903,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.41: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.42: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -2713,7 +2917,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.41: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.42: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -2729,7 +2933,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.41: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.42: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -2737,7 +2941,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.41: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.42: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -2754,13 +2958,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.41: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.42: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.41: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.42: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -2774,7 +2978,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.41: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.42: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -2810,7 +3014,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.41: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.42: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -2828,7 +3032,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.41: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.42: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
