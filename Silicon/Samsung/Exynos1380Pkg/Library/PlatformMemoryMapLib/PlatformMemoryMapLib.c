@@ -116,7 +116,15 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"HLOS 0 Split A",    0x80CF8000, 0x00308000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"Linux Payload",     0x81000000, 0x01600000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"HLOS 0 Split B",    0x82600000, 0x0DA00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    // v13.55: these two Reserv rows used to carry SYS_MEM_CAP, whose TESTED
+    // bit made the DXE GCD classify them as SystemMemory (Gcd.c classifies a
+    // SYS_MEM resource HOB as SystemMemory iff its attribute mask is exactly
+    // PRESENT|INITIALIZED|TESTED). The kernel's EFI stub then reclaimed them
+    // at efi_free_boot_services() and the kernel built page tables inside
+    // firmware-reserved spans, faulting in init_irq_stacks at
+    // 0xffffff897ec00298 (v13.50-v13.54 photos). Dropping TESTED makes the
+    // GCD keep them Reserved, so they leave the kernel map entirely.
+    {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
     // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
     // span Conventional (= free for the DXE allocator) and that is where the
     // stock DTS puts seclog@0xC3000000 and s2mpu_table@0xC1800000 - a pool
@@ -124,7 +132,8 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     // v13.8+ heap cut to 4.5 MiB the console and FAT drivers had to grow into
     // this span, which is the one difference that appeared in the same build
     // as the "white lines" screen and stayed in every build since.
-    {"HLOS 2",            0xC0000000, 0x31000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
+    // v13.55: same fix as HLOS 1 - not TESTED, so the GCD keeps it Reserved.
+    {"HLOS 2",            0xC0000000, 0x31000000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
     {"HLOS 2b",           0xF1000000, 0x09200000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
     {"Display Reserved",  0xFA200000, 0x02000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
     {"HLOS 3",            0xFC200000, 0x03E00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
