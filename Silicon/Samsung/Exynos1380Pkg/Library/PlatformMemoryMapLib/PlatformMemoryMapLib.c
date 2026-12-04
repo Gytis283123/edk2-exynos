@@ -19,7 +19,7 @@
   likely inside a monitor-managed TZMP2 carveout whose address the FDT
   does not record). The BootShim no longer copies anything.
 
-  Display Reserved (0xFA200000, 32 MB): S-Boot scans out the splash from
+  Display Reserved (0xFA200000): S-Boot scans out the splash from
   a buffer the DPU fetches without IOMMU translation, so the framebuffer
   has to sit inside one of the DPU identity-mapped windows the s5e8835
   DTS declares on the decon node: 0xFA200000 (20 MB) or 0xFB600000
@@ -29,6 +29,12 @@
   The old 0xF1000000 guess matched the Exynos 9820/990 ports but is NOT
   backed by any s5e8835 reservation, and CPU writes there reset the
   phone (observed on hardware as a boot loop).
+  v13.56: that 32 MB window now has a 1 MB hole in it - the device tree
+  puts log_bcm (the wifi log buffer) at 0xFBC00000, and the kernel
+  writes there through the direct map, so it cannot stay reserved. The
+  window is therefore two Reserved rows, 0xFA200000..0xFBC00000 (26 MB)
+  and 0xFBD00000..0xFC200000 (5 MB); a double-buffered 9.65 MB splash
+  still fits inside the first row.
 
   NOTE: unlike Exynos 9820/990, the s5e8835 kernel DTS does NOT reserve
   a cont-splash area at a fixed address (its fixed reservations are
@@ -116,27 +122,94 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"HLOS 0 Split A",    0x80CF8000, 0x00308000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"Linux Payload",     0x81000000, 0x01600000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
     {"HLOS 0 Split B",    0x82600000, 0x0DA00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-    // v13.55: these two Reserv rows used to carry SYS_MEM_CAP, whose TESTED
-    // bit made the DXE GCD classify them as SystemMemory (Gcd.c classifies a
-    // SYS_MEM resource HOB as SystemMemory iff its attribute mask is exactly
-    // PRESENT|INITIALIZED|TESTED). The kernel's EFI stub then reclaimed them
-    // at efi_free_boot_services() and the kernel built page tables inside
-    // firmware-reserved spans, faulting in init_irq_stacks at
-    // 0xffffff897ec00298 (v13.50-v13.54 photos). Dropping TESTED makes the
-    // GCD keep them Reserved, so they leave the kernel map entirely.
-    {"HLOS 1",            0x90000000, 0x30000000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
-    // v13.14: Reserved again, exactly as in v13.6. v13.7 made this 784 MiB
-    // span Conventional (= free for the DXE allocator) and that is where the
-    // stock DTS puts seclog@0xC3000000 and s2mpu_table@0xC1800000 - a pool
-    // allocation landing there is an S2MPU/TZ write from the AP. With the
-    // v13.8+ heap cut to 4.5 MiB the console and FAT drivers had to grow into
-    // this span, which is the one difference that appeared in the same build
-    // as the "white lines" screen and stayed in every build since.
-    // v13.55: same fix as HLOS 1 - not TESTED, so the GCD keeps it Reserved.
-    {"HLOS 2",            0xC0000000, 0x31000000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
-    {"HLOS 2b",           0xF1000000, 0x09200000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
-    {"Display Reserved",  0xFA200000, 0x02000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
-    {"HLOS 3",            0xFC200000, 0x03E00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv,   WRITE_BACK},
+    // ------------------------------------------------------------------
+    // v13.56: publish the DRAM the way the kernel's device tree describes
+    // it. What the v13.50..v13.55 boots proved:
+    //
+    //  * The kernel takes its RAM from the UEFI memory map, not from the
+    //    device tree: drivers/firmware/efi/efi-init.c reserve_regions()
+    //    calls memblock_remove(0, PHYS_ADDR_MAX) and then re-adds every
+    //    EFI descriptor that carries EFI_MEMORY_WB|WT|WC. The four DT
+    //    banks are thrown away, and the kernel printed
+    //    "Memory: 42852K/2097152K available" - 2048 MiB is exactly this
+    //    platform's DRAM span 0x80000000..0x100000000, not the DT's
+    //    1895 MiB.
+    //
+    //  * A descriptor that is EfiReservedMemoryType but still carries
+    //    EFI_MEMORY_WB is "memory" to is_memory(), so the kernel keeps it
+    //    in memblock - and then calls memblock_mark_nomap() on it, because
+    //    is_usable_memory() rejects the type. nomap means the span is NOT
+    //    in the direct map. Every kernel access into it is therefore a
+    //    level-1 translation fault - which is exactly what the v13.50..
+    //    v13.55 boot did: "Unable to handle kernel paging request at
+    //    virtual address ffffffff897ec00298", i.e. physical 0x97EC00298,
+    //    inside the DT's secure_camera reserved window
+    //    (0x96000000 + 64 MiB), which sits in the row v13.55 called
+    //    "HLOS 1" and made Reserved.
+    //
+    //  * The stock boot does not fault there because the DT describes that
+    //    address as ordinary RAM (memory@80000000 + 896 MiB) and reserves
+    //    it with a reserved-memory node: reserved means "not allocatable",
+    //    not "not mapped". The kernel reserves it itself through
+    //    fdt_init_reserved_mem(), so the firmware must NOT mark it
+    //    reserved, or it disappears from the direct map.
+    //
+    // So the rows below replace the two coarse "HLOS 1"/"HLOS 2" spans
+    // (and split HLOS 2b/HLOS 3) with the four banks the DT describes:
+    //
+    //   0x80000000 + 896 MiB   bank A   ends 0xB8000000
+    //   0xC1400000 +  20 MiB   bank B   ends 0xC2800000
+    //   0xC2A00000 + 470 MiB   bank C   ends 0xE0000000
+    //   0xE0300000 + 509 MiB   bank D   ends 0x100000000
+    //
+    // The three gaps between them (0xB8000000-0xC1400000, 0xC2800000-
+    // 0xC2A00000, 0xE0000000-0xE0300000) are not RAM in the DT and are
+    // kept Reserved (nomap). The DT's own reserved windows inside the
+    // banks (sec_debug_next, secure_camera, el2_code, s2mpu_table,
+    // seclog_mem, teegris_rmem, gnss_rmem, log_bcm, the debug_snapshot
+    // area, log_itmon) are mapped Conventionally here - the kernel
+    // reserves them from the device tree, and drivers (S2MPU, SECLOG,
+    // sec_debug) write into them through the direct map.
+    //
+    // The one exception is the ECT/modem window at 0x90000000: the v7.0
+    // build put the FD there and hung, so that 256 KiB stays Reserved.
+    // It is also the first Conventional address DXE could ever hand out
+    // below the new banks, and the DXE heap ends exactly at 0x90000000
+    // (PcdUefiMemPoolBase 0x82600000 + PcdUefiMemPoolSize 0x0DA00000),
+    // so no pool allocation can reach it.
+    // ------------------------------------------------------------------
+    {"ECT modem window",0x90000000, 0x00040000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
+    {"HLOS 1a",         0x90040000, 0x011C0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"sec_debug_next",  0x91200000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 1b",         0x91400000, 0x04C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"secure_camera",   0x96000000, 0x04000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 1c",         0x9A000000, 0x1E000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"DRAM gap AB",     0xB8000000, 0x09400000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
+    {"el2_code",        0xC1400000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2a",         0xC1600000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"s2mpu_table",     0xC1800000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2b",         0xC2000000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"DRAM gap BC",     0xC2800000, 0x00200000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
+    {"HLOS 2c",         0xC2A00000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"seclog_mem",      0xC3000000, 0x00080000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2d",         0xC3080000, 0x1CF80000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"DRAM gap CD",     0xE0000000, 0x00300000, AddMem, MEM_RES, SYS_MEM_CAP_NON_TESTED, Reserv, WRITE_BACK},
+    {"HLOS 2e",         0xE0300000, 0x0D010000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"teegris_rmem",    0xED310000, 0x00002000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2f",         0xED312000, 0x00CEE000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"gnss_rmem",       0xEE000000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2g",         0xEE600000, 0x02A00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 2h",         0xF1000000, 0x09200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"Display Reserved",0xFA200000, 0x01A00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+    {"log_bcm",         0xFBC00000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"Display Rsv b",     0xFBD00000, 0x00500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+    {"HLOS 3a",         0xFC200000, 0x00DFF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"debug_kinfo",     0xFCFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"debug_snapshot",  0xFD000000, 0x00211000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 3b",         0xFD211000, 0x019FF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"log_arrdum",      0xFEC10000, 0x00370000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 3c",         0xFEF80000, 0x01060000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"log_itmon",       0xFFFE0000, 0x00020000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 
 //------------------- Terminator for MMU ---------------------
 {"Terminator", 0, 0, 0, 0, 0, 0, 0}};

@@ -474,10 +474,28 @@ STATIC UINT64  mKernelBase;
 STATIC UINT64  mDtbBase;
 
 //
-// v13.55: the digest statics and this screen are unchanged. What changes is
-// the platform map: the two HLOS Reserv rows drop the TESTED attribute, so
-// the DXE GCD keeps them Reserved and they leave the kernel's memory map
-// instead of being reclaimed by the EFI stub (see PlatformMemoryMapLib.c).
+// v13.56: the digest statics and this screen are unchanged. What changes is
+// the platform map: the four DRAM banks the kernel's device tree describes
+// are published as Conventional memory, so the kernel's direct map covers
+// them, and the gaps between the banks stay Reserved. v13.55 (and v13.50 -
+// v13.54) published 0x90000000-0xF1000000 as one Reserved span, and a
+// Reserved descriptor that still carries EFI_MEMORY_WB becomes "memory" to
+// the kernel's is_memory() but is then marked nomap by
+// memblock_mark_nomap(), i.e. it is NOT in the direct map: the kernel
+// faults with a level-1 translation fault on the first access into it
+// ("Unable to handle kernel paging request at virtual address
+// ffffffff897ec00298" = physical 0x97EC00298, inside the DT's
+// secure_camera window at 0x96000000 + 64 MiB). The device tree reserves
+// that window through a reserved-memory node, which means "not
+// allocatable", not "not mapped" - so the firmware has to map it and let
+// the kernel reserve it. See PlatformMemoryMapLib.c for the row list.
+//
+// v13.55 (superseded here): the two coarse HLOS Reserv rows dropped the
+// TESTED attribute so the DXE GCD kept them Reserved and the EFI stub
+// stopped reclaiming them - but a Reserved descriptor that still carries
+// EFI_MEMORY_WB is "memory" to is_memory() and memblock_mark_nomap()
+// strips it from the direct map all the same, which is the fault above.
+// v13.56 replaces both spans with the DT's four banks.
 //
 // v13.54: the EFI memory-map digest the kernel command line carries as
 // a54xmap=n.../b...M/a...M. Kept in statics so the pre-StartImage panel can
@@ -3088,7 +3106,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.55: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.56: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3099,7 +3117,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.55: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.56: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3110,7 +3128,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.55: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.56: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3124,7 +3142,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.55: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.56: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3140,7 +3158,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.55: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.56: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3148,7 +3166,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.55: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.56: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3165,13 +3183,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.55: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.56: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.55: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.56: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3185,7 +3203,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.55: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.56: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3221,7 +3239,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.55: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.56: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3239,7 +3257,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.55: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.56: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3721,7 +3739,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.55");
+    PaintString (24, 60, 4, "A54XMAP v13.56");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -3801,7 +3819,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.55 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.56 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
