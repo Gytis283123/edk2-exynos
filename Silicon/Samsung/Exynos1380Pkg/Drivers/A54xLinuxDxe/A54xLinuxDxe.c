@@ -2904,11 +2904,26 @@ A54xLinuxStart (
   EFI_EVENT                   ExitBootServicesFailedEvent;
   VOID                       *PreviousFdtTable;
   BOOLEAN                     PreviousFdtTablePresent;
+  // v13.57: the memblock dump has done its job and leaves the command line.
+  // v13.56's boot is on the panel past efi_init(): the recording shows
+  // paging_init() walking the linear map, early_pgtable_alloc() calling
+  // memblock_phys_alloc_range(4096, 4096, 0, MEMBLOCK_ALLOC_NOLEAKTRACE)
+  // page after page - the "max_addr=0x1" on the screen is NOLEAKTRACE - and
+  // memblock_dbg announcing each one in three lines. Nothing loops: the
+  // memsize counter advances exactly +4096 per page and the page addresses
+  // walk down from the top of DRAM (0xFFC4xxxx). The screen scrolls only as
+  // fast as one line is drained, but a boot that reserve_regions() used to
+  // kill at 0x97EC00298 is now minutes old and still in setup_arch: every
+  // page of the map costs three panel lines, so the one fact this build must
+  // measure - what happens after paging_init - cannot appear. The map the
+  // dump was added to audit (v13.52) is proven by where this boot stands, so
+  // memblock=debug goes. Every other token stays, including the sec_debug
+  // window that still has to outlive the boot.
   // EFI_LOADED_IMAGE_PROTOCOL.LoadOptions is a UTF-16 string. The arm64
   // EFI stub reads it as u16 and converts it to the Linux command line; a
   // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
   CHAR16                      CmdLine[640] =
-    L"memblock=debug console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
+    L"console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
@@ -3106,7 +3121,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.56: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.57: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3117,7 +3132,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.56: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.57: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3128,7 +3143,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.56: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.57: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3142,7 +3157,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.56: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.57: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3158,7 +3173,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.56: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.57: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3166,7 +3181,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.56: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.57: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3183,13 +3198,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.56: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.57: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.56: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.57: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3203,7 +3218,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.56: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.57: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3239,7 +3254,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.56: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.57: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3257,7 +3272,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.56: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.57: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3739,7 +3754,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.56");
+    PaintString (24, 60, 4, "A54XMAP v13.57");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -3819,7 +3834,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.56 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.57 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
