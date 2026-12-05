@@ -24,6 +24,17 @@
   Nothing is read from storage: the blobs live in the image's zero
   padding, so the ESP/disk question does not gate this experiment.
 
+v13.61 is the same handoff with the one number v13.60 forgot. The packaged
+tree went back to S-Boot's 442684 bytes, but DTB_SIZE stayed at the 0x6C064
+v13.51 wrote for the pruned tree, and ReadFdtInitrdRange() rejects a tree whose
+fdt_totalsize is larger than the limit it is handed. So A54xLinuxStart printed
+"packaged FDT rejected ... size-limit=0x6c064 status=Bad Buffer Size" and
+jumped to Cleanup before LoadImage: v13.60 as committed starts no kernel at
+all. The define, the RVA table's byte count and the version strings move
+together now, and scripts/verify1361.py compares DTB_SIZE against the
+totalsize the payload actually carries instead of against a second copy of the
+constant - a check that would have caught it.
+
 v13.60 hands the kernel the memory the phone actually has. Fifteen builds
 stopped at the same address - __va(0x9FEC00298), 39.98 GiB, the base of
 el2_earlymem and the top of DRAM free memory - read through a linear map that
@@ -404,7 +415,7 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 // value now - 0x80158000, from the v13.25 readout (see the file header).
 //   ESP header         RVA 0x00711000 -> 0x80869000  (0x43F000 bytes)
 //   compressed kernel  RVA 0x01090000 -> 0x811E8000  (0x1057968 bytes)
-//   device tree        RVA 0x02110000 -> 0x82268000  (0x6C064 bytes)
+//   device tree        RVA 0x02110000 -> 0x82268000  (0x6C13C bytes)
 // The image ends at 0x82318000 and the memory map reserves
 // 0x81140000..0x82340000 for those two payloads. The macros below are what
 // this build EXPECTS; A54xLinuxStart derives the same three addresses from
@@ -422,7 +433,16 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 #define KERNEL_RVA           (0x01090000U)
 #define DTB_RVA              (0x02110000U)
 #define KERNEL_PACKED_SIZE   (0x01057968U)
-#define DTB_SIZE             (0x0006C064U)
+//
+// v13.61: S-Boot's own total, 442684 bytes. v13.51 cut the packaged tree to
+// the four banks below 4 GiB and this constant went with it (0x6C064); v13.60
+// put the tree back but not this number, and ReadFdtInitrdRange rejects a tree
+// whose fdt_totalsize exceeds the limit it is given (EFI_BAD_BUFFER_SIZE at
+// A54xLinuxStart), so that build stopped before LoadImage. Copy length and
+// parse limit are the same fact: the size of the blob make-pe-wrap.py packed at
+// DTB_RVA, which scripts/verify1361.py now compares against the payload.
+//
+#define DTB_SIZE             (0x0006C13CU)
 
 //
 // v13.27: what actually has to be true at run time. The image moved 0x60000
@@ -3618,7 +3638,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.60 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.61 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -4017,7 +4037,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.60: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.61: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4028,7 +4048,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.60: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.61: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4039,7 +4059,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.60: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.61: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4053,7 +4073,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.60: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.61: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4069,7 +4089,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.60: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.61: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4077,7 +4097,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.60: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.61: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4094,13 +4114,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.60: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.61: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.60: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.61: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4114,7 +4134,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.60: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.61: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4150,7 +4170,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.60: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.61: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4168,7 +4188,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.60: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.61: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4650,7 +4670,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.60");
+    PaintString (24, 60, 4, "A54XMAP v13.61");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4762,7 +4782,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.60 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.61 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
