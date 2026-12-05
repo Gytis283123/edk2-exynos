@@ -184,6 +184,33 @@ reserve_initrd_mem() runs, and that function disables an initrd whose range it
 calls reserved. The patcher also wrote its six digits one character late, which
 is why v13.66's token reads A54X?100000 and not A54X100000.
 
+v13.68 boots the kernel into user space. v13.67's photo carries the whole
+handoff at last, and the last line before the panic is not a VFS panic: there
+is no "Cannot open root device", so init_eaccess("/init") returned 0 and the
+rootfs has an /init - the initramfs this firmware published was unpacked. What
+stopped the boot was DEFEX. kernel_init_freeable() ends with
+defex_load_rules(), and security/samsung/defex_lsm/core/defex_rules_proc.c
+panics "[DEFEX] Signature mismatch." unless boot_state_unlocked is set. That
+flag has exactly one writer, verifiedboot_state_setup() in defex_lsm.c, and
+it is fed by "androidboot.verifiedbootstate=" out of the kernel command line
+(or the same key in the Android bootconfig, which this handoff does not
+carry). A stock boot passes androidboot.verifiedbootstate=orange and ours
+passed no androidboot.* token at all, so DEFEX stayed armed and killed PID 1
+inside kernel_init_freeable. This build passes it, plus
+androidboot.warranty_bit=1 for the stock-like "Warranty bit setup" line; the
+two __setup handlers print "Device is unlocked and DEFEX will be disabled"
+early in the boot, which is the cheapest proof on the next photo that the
+command line arrived intact.
+
+The rootfs also gets the device nodes it never had. dev/console (5:1) is what
+console_on_rootfs() opens, and without it kernel_init() runs /init with closed
+stdin/stdout/stderr - v13.67's "Warning: unable to open an initial console."
+is exactly that failure - while dev/null (1:3) and dev/kmsg (1:11) let /init
+write to printk before devtmpfs exists. /init mounts devtmpfs first and picks
+its log channel afterwards, so every "A54X INIT-<n>" record reaches the
+efifb bootconsole keep_bootcon left registered: the first user-space text
+this port can put on the panel.
+
 v13.66 moves the archive out of the kernel's way and gives the next photo the
 firmware's own answer. v13.65's claim holds on its side of the handoff - the
 copy is checksummed against the build's word three times, the last of those
@@ -4089,7 +4116,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.67 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.68 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -4350,6 +4377,23 @@ A54xLinuxStart (
     // token needs three literals; they concatenate at compile time.
     //
     L"brd.rd_nr=1 root=A54X??????" L"-????????" L"-???????? "
+    //
+    // v13.68: DEFEX reads exactly one switch, and it is not a flag this
+    // firmware can set any other way. security/samsung/defex_lsm/core/
+    // defex_lsm.c registers __setup("androidboot.verifiedbootstate=",
+    // verifiedboot_state_setup), and that function is the only writer of
+    // boot_state_unlocked. defex_rules_proc.c then panics
+    // "[DEFEX] Signature mismatch." from defex_load_rules(), which
+    // kernel_init_freeable() calls as its last statement, unless that flag is
+    // set - the v13.67 photo is that panic, on PID 1, after /init was found.
+    // The stock S-Boot command line carries the token; this template carried
+    // no androidboot.* at all, so DEFEX stayed armed. The value has to be
+    // exactly "orange": the handler strncmp()s sizeof("orange") bytes.
+    // warranty_bit is not consulted by that gate, but it makes the boot say
+    // "Warranty bit setup" the way stock does, and both handler messages are
+    // the proof that this line reached unknown_bootoption().
+    //
+    L"androidboot.verifiedbootstate=orange androidboot.warranty_bit=1 "
   //
 
 // v13.54: carry the EFI memory map's shape in the command line. v13.52 asks
@@ -4542,7 +4586,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.67: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.68: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4553,7 +4597,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.67: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.68: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4564,7 +4608,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.67: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.68: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4578,7 +4622,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.67: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.68: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4594,7 +4638,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.67: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.68: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4602,7 +4646,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.67: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.68: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4619,13 +4663,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.67: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.68: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.67: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.68: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4639,7 +4683,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.67: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.68: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4675,7 +4719,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.67: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.68: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4693,7 +4737,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.67: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.68: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -5384,7 +5428,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.67");
+    PaintString (24, 60, 4, "A54XMAP v13.68");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -5555,7 +5599,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.67 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.68 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);

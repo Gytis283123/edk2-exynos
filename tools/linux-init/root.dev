@@ -1,0 +1,14 @@
+# Device nodes the initramfs must carry itself.
+#
+# v13.68: console_on_rootfs() opens /dev/console before PID 1 exists, so a
+# rootfs with an empty dev/ starts /init with closed stdin/stdout/stderr and
+# says "Warning: unable to open an initial console." on the way.  /dev/kmsg
+# is how /init reaches printk (and therefore the efifb bootconsole) before
+# devtmpfs is mounted; /dev/null keeps the shell's redirections honest.
+#
+# <path>	<major>	<minor>
+dev/console	5	1
+dev/null	1	3
+dev/zero	1	5
+dev/tty	5	0
+dev/kmsg	1	11

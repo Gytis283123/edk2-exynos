@@ -11,16 +11,29 @@
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export PATH
+
+# v13.68: devtmpfs first, log channel second. v13.67 ran with no /dev/console at
+# all - the archive carried the dev/ directory and nothing in it - so
+# console_on_rootfs() printed "unable to open an initial console", kernel_init()
+# started PID 1 with closed stdin/stdout/stderr, and every line below was
+# written to a device that did not exist. The archive now carries /dev/console
+# (5:1), /dev/null (1:3) and /dev/kmsg (1:11), and the order is reversed so
+# /dev/kmsg is there before it is chosen.
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+
 K=/dev/kmsg
 [ -c "$K" ] || K=/dev/console
 
 say() {
-    echo "A54X $*" > "$K" 2>/dev/null
+    echo "A54X $*" > "$K" 2>/dev/null || echo "A54X $*"
 }
 
-mount -t proc proc /proc 2>/dev/null
-mount -t sysfs sysfs /sys 2>/dev/null
-mount -t devtmpfs devtmpfs /dev 2>/dev/null
+# The first thing this port can say from user space. If this line is on the
+# panel, the kernel passed kernel_init_freeable(), exec'd /init and PID 1 is
+# alive; everything after it is detail.
+say "INIT-0 pid 1 running"
 
 say "INIT-1 busybox userland running"
 say "INIT-2 $(uname -srm)"
