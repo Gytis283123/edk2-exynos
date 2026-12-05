@@ -62,6 +62,23 @@ arrives as Conventional Memory (and is then freed into the buddy allocator
 from a range the cap already unmapped) or as something else entirely. panic=0
 stays, so the dump and the fault both stay on screen.
 
+v13.59 removes what v13.46 named and no later build took out. __va(0x9FEC00298)
+is el2_earlymem: the tree declares it <0x9 0xfec00000 0x1400000>, 20 MiB at
+40 GiB, and 40 GiB is far above the last byte the platform publishes, so the
+linear map has no PGD slot for it and the first touch there is a level 1
+translation fault with pgd=0 - which is what the screen shows. reserved-memory
+is #address-cells 2, #size-cells 1, and five more children reach above 4 GiB
+the same way: cp_rmem, cp_rmem1, mfc_fw_rmem, log_itmon_history and
+sec_rdx_bootdev all sit between 34 and 35.5 GiB. That high DRAM is real, but
+nothing publishes it, so a kernel handed those windows can only reserve memory
+it is unable to touch. This build ships a tree with all six subtrees cut out -
+byte for byte otherwise, the freed space left as FDT_NOP so every offset stays
+where it was - and paints the census of what survives: RSV n=30 hi=0
+end=4096M, where n counts the children, hi the ones whose reg leaves
+[0x80000000,0x100000000), and end the highest end declared at all, in MiB.
+Reaching that 6 GiB is a separate job: it needs the bank in the EFI map first,
+because the kernel believes the map and not the tree.
+
 v13.49 stops the storm so the first fault can be read. oops=panic goes (a
 correctable Oops no longer becomes a restart), panic=0 stops the automatic
 reboot entirely, and ignore_loglevel lets the early lines through regardless of
@@ -527,6 +544,22 @@ STATIC UINTN   mA54xMapDescriptors;
 STATIC UINT64  mA54xMapBelowBytes;
 STATIC UINT64  mA54xMapAboveBytes;
 STATIC BOOLEAN mA54xMapValid;
+
+//
+// v13.59: the census of /reserved-memory that the same panel prints. The tree
+// this board starts from names six windows at or above the last byte the
+// platform publishes - el2_earlymem is <0x9 0xfec00000 0x1400000>, which is
+// 20 MiB at 40 GiB - and anything that dereferences such a base through the
+// linear map faults there, because no PGD slot can exist for a physical
+// address the map never covered. v13.46 and v13.58 both stopped at exactly
+// __va(0x9FEC00298): a level 1 translation fault with pgd=0 at PGD index 37.
+// The build now ships a tree with those six subtrees removed; these three
+// numbers are how one photo shows the tree the kernel receives names nothing
+// it cannot reach.
+//
+STATIC UINTN   mA54xRsvNodes;
+STATIC UINTN   mA54xRsvOutside;
+STATIC UINT64  mA54xRsvTopMiB;
 
 #define ARM64_IMAGE_MAGIC    0x644D5241U              // "ARMd" at 0x38
 
@@ -3417,6 +3450,80 @@ A54xPsciProbe (
   mA54xPsciProbed = TRUE;
 }
 
+/**
+  Count the /reserved-memory children the kernel is about to be handed, and
+  the ones whose reg reaches outside the DRAM this platform publishes.
+
+  The kernel reserves every child before it probes anything, and a driver that
+  matches one of them dereferences the base it declared. A base above the top
+  of DRAM has no linear-map entry, so the first touch is fatal: v13.58's screen
+  is __va(0x9FEC00298) - el2_earlymem, declared <0x9 0xfec00000 0x1400000>,
+  which is 20 MiB at 40 GiB - reported as a level 1 translation fault with
+  pgd=0 at PGD index 37. The removed subtrees are gone from the shipped tree;
+  this census is what a photograph of the panel proves about that claim.
+**/
+STATIC
+VOID
+A54xRsvCensus (
+  IN CONST VOID  *Fdt
+  )
+{
+  INT32        Rsv;
+  INT32        Node;
+  CONST UINT8  *Prop;
+  INT32        Length;
+  UINT64       Base;
+  UINT64       Size;
+  UINT64       End;
+  UINT64       Highest;
+
+  mA54xRsvNodes   = 0;
+  mA54xRsvOutside = 0;
+  mA54xRsvTopMiB  = 0;
+
+  if ((Fdt == NULL) || (fdt_check_header (Fdt) != 0)) {
+    return;
+  }
+
+  Rsv = fdt_path_offset (Fdt, "/reserved-memory");
+  if (Rsv < 0) {
+    return;
+  }
+
+  //
+  // reserved-memory declares #address-cells 2 and #size-cells 1, so reg is
+  // <cell0 cell1 size>: cell0 is the part of the address above 4 GiB. A node
+  // with a shorter reg still counts as a node and contributes no range.
+  //
+  Highest = 0;
+  fdt_for_each_subnode (Node, Fdt, Rsv) {
+    mA54xRsvNodes++;
+
+    Prop = fdt_getprop (Fdt, Node, "reg", &Length);
+    if ((Prop == NULL) || (Length < 12)) {
+      continue;
+    }
+
+    Base = ((UINT64)A54xCpuBe32 (Prop, 4) << 32) |
+           (UINT64)A54xCpuBe32 (Prop + 4, 4);
+    Size = (UINT64)A54xCpuBe32 (Prop + 8, 4);
+    if (Size == 0) {
+      continue;
+    }
+
+    End = Base + Size;
+    if ((Base < 0x80000000ULL) || (End > 0x100000000ULL)) {
+      mA54xRsvOutside++;
+    }
+
+    if (End > Highest) {
+      Highest = End;
+    }
+  }
+
+  mA54xRsvTopMiB = Highest >> 20;
+}
+
 STATIC
 UINTN
 AppendSigned (
@@ -3489,7 +3596,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.58 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.59 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -3870,7 +3977,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.58: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.59: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3881,7 +3988,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.58: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.59: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3892,7 +3999,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.58: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.59: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3906,7 +4013,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.58: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.59: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3922,7 +4029,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.58: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.59: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3930,7 +4037,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.58: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.59: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3947,13 +4054,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.58: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.59: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.58: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.59: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3967,7 +4074,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.58: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.59: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4003,7 +4110,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.58: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.59: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4021,7 +4128,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.58: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.59: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4503,7 +4610,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.58");
+    PaintString (24, 60, 4, "A54XMAP v13.59");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4543,6 +4650,22 @@ A54xLinuxStart (
       Line[LineLen] = 0;
     }
     PaintString (24, 390, 2, Line);
+
+    //
+    // v13.59: the reserved-memory census, in the gap the map block leaves
+    // above the CPU table. hi=0 is the claim that nothing the tree reserves
+    // lies outside the published DRAM, and end= is the highest end the tree
+    // declares at all, in MiB.
+    //
+    A54xRsvCensus ((CONST VOID *)(UINTN)mDtbBase);
+    LineLen  = AppendText (Line, sizeof (Line), "RSV n=");
+    LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, mA54xRsvNodes);
+    LineLen += AppendText (Line + LineLen, sizeof (Line) - LineLen, " hi=");
+    LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, mA54xRsvOutside);
+    LineLen += AppendText (Line + LineLen, sizeof (Line) - LineLen, " end=");
+    LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)mA54xRsvTopMiB);
+    LineLen += AppendText (Line + LineLen, sizeof (Line) - LineLen, "M");
+    PaintString (24, 470, 2, Line);
 
     //
     // v13.58: the CPU table. The device tree is read and painted first, so the
@@ -4598,7 +4721,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.58 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.59 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
