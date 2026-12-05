@@ -24,6 +24,30 @@
   Nothing is read from storage: the blobs live in the image's zero
   padding, so the ESP/disk question does not gate this experiment.
 
+v13.62 stops the kernel from calling EFI runtime services. v13.61's screen is
+the first one that gets past paging_init: 8 GiB RAM, 6 GiB of Normal zone,
+every vendor driver probing, the rootfs image unpacked - and then, at 4.96 s,
+a workqueue panic on a runtime call: "Unable to handle kernel execute from
+non-executable memory at virtual address 000000000200f3e10", ESR 0x9600000f,
+EC 0x21 (IABT at EL1), FSC 0x0f (level 3 permission fault), Workqueue:
+efi_rts_wq efi_call_rts, lr __efi_rt_asm_wrapper+0x3c. That address is not
+DRAM: it sits in the window the arm64 EFI stub hands to SetVirtualAddressMap()
+as EFI_RT_VIRTUAL_BASE (SZ_512M = 0x20000000, SZ_512M wide). The stub called
+SVAM, EDK2 relocated its runtime pointers into that window, and
+efi_virtmap_init() mapped each descriptor's virt_addr to its phys_addr in
+efi_mm. A permission fault, not a translation fault, says the mapping exists
+and the page is marked non-executable: create_mapping_protection() returns
+PAGE_KERNEL (PXN) for any descriptor carrying EFI_MEMORY_XP that is not
+EFI_RUNTIME_SERVICES_CODE, and every Conventional row this platform publishes
+is WRITE_BACK_XN - DXE hands out the runtime drivers' pages from Conventional
+memory, so their descriptors inherit execute-never. Repairing that means
+publishing executable runtime regions and proving it on hardware; it does not
+have to gate the boot. Nothing in this payload needs EFI variables, EFI
+pstore, rtc-efi or EFI reset, so the command line now says efi=noruntime:
+arm_enable_runtime_services() returns before efi_virtmap_init() and before
+efi_native_runtime_setup(), EFI_RUNTIME_SERVICES stays clear, and
+efi_queue_work() refuses each call instead of queueing it onto efi_rts_wq.
+The memory map, ACPI tables, frame buffer and initramfs are unaffected.
 v13.61 is the same handoff with the one number v13.60 forgot. The packaged
 tree went back to S-Boot's 442684 bytes, but DTB_SIZE stayed at the 0x6C064
 v13.51 wrote for the pruned tree, and ReadFdtInitrdRange() rejects a tree whose
@@ -3638,7 +3662,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.61 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.62 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -3842,6 +3866,12 @@ A54xLinuxStart (
     L"console=ram loglevel=7 ignore_loglevel panic=0 nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
+    // v13.62: keep the kernel out of EFI runtime services. The runtime code
+    // the firmware publishes carries EFI_MEMORY_XP (every Conventional row is
+    // WRITE_BACK_XN), so efi_mm maps virt_addr 0x200f3e10 PXN and the first
+    // call aborts as an IABT permission fault. noruntime never installs the
+    // wrappers, so efi_queue_work() refuses instead of queueing on efi_rts_wq.
+    L"efi=noruntime "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
     // the next boot would have nothing of ours to read back.
     L"sec_debug_next=0x200000@0x91200000 sec_debug.level=0 sec_debug.bin=C "
@@ -4037,7 +4067,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.61: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.62: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4048,7 +4078,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.61: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.62: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4059,7 +4089,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.61: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.62: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4073,7 +4103,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.61: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.62: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4089,7 +4119,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.61: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.62: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4097,7 +4127,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.61: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.62: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4114,13 +4144,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.61: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.62: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.61: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.62: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4134,7 +4164,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.61: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.62: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4170,7 +4200,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.61: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.62: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4188,7 +4218,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.61: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.62: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4670,7 +4700,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.61");
+    PaintString (24, 60, 4, "A54XMAP v13.62");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4782,7 +4812,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.61 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.62 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
