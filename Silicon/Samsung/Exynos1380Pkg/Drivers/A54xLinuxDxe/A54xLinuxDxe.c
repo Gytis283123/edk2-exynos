@@ -133,6 +133,22 @@ shipped blob is S-Boot's own again and the census it feeds reads RSV n=36
 hi=6 end=40960M, where n counts the children, hi the ones whose reg leaves
 [0x80000000,0x100000000), and end the highest end declared at all, in MiB.
 
+v13.64 answers the question v13.63 could only ask. The firmware half of the
+handoff is verified down to the readback of the property it writes - the copy
+lands, the magic is checked twice, the config table points at the patched tree -
+and the kernel still reaches prepare_namespace with an empty rootfs. That leaves
+two possibilities and they print the same panic: either the range never left
+/chosen, or the kernel received it and rejected the stream. Neither answer is on
+any photo, because both are written in the first second of the log. So the panel
+now carries KINITRD, a byte of bits read out of the previous boot's own log (the
+unpack line, the rejection reason, the free, the command line, /init), and the
+mark list keeps sixteen lines, including the opening of the boot, instead of the
+twelve that only ever caught the tail. panic=10 replaces panic=0: ten seconds
+after the panic the kernel asks PSCI for a reset, and the panel comes back on its
+own instead of waiting for a power cycle nobody times. The initrd bound is the
+Reserved row now, not FD + FD_TO_JOURNAL, because that one moved with a base
+S-Boot chooses and a low base cleared /chosen without a word.
+
 v13.49 stops the storm so the first fault can be read. oops=panic goes (a
 correctable Oops no longer becomes a restart), panic=0 stops the automatic
 reboot entirely, and ignore_loglevel lets the early lines through regardless of
@@ -2267,14 +2283,22 @@ STATIC CHAR8  mSecLogLines[SEC_LOG_LINES][SEC_LOG_WIDTH];
 //
 // v13.63: the lines that name the initramfs, kept beside the ring above, plus
 // the numbers the install block published. The ring shows the tail of the
-// previous boot - the panic - and these twelve lines show the decision it came
-// from, which no photo has ever reached. One photo of PREV BOOT LOG now says
-// both whether this firmware handed a range over and whether the kernel
-// unpacked it.
+// previous boot - the panic - and these lines show the decision it came from,
+// which no photo had ever reached. One photo of PREV BOOT LOG now says both
+// whether this firmware handed a range over and what the kernel did with it.
 //
-#define SEC_LOG_MARK_LINES   12
+#define SEC_LOG_MARK_LINES   16
 STATIC CHAR8  mSecLogMark[SEC_LOG_MARK_LINES][SEC_LOG_WIDTH];
 STATIC UINTN  mSecLogMarkCount;
+//
+// v13.64: what the previous boot's own log says about the initramfs, as bits.
+// The lines above are the evidence; this byte is the verdict, and it is the one
+// thing no photo has carried. 0x01 the kernel reached the unpacker, 0x02 it
+// rejected the stream, 0x04 it dropped the range as unreachable, 0x08 /init
+// became PID 1, 0x10 the initrd was freed, 0x20 the command line arrived, 0x40
+// the kernel started at all, 0x80 this image's own /init ran and spoke.
+//
+STATIC UINT8  mInitrdVerdict;
 STATIC UINT64 mInitrdSrc;
 STATIC UINT64 mInitrdStart;
 STATIC UINT64 mInitrdEnd;
@@ -2680,6 +2704,7 @@ DumpSecLog (
   UINT64                        HeadB;
   UINT64                        Word;
   UINT8                         Char;
+  CHAR8                         *Line;
   UINTN Length;
   UINT8 Red;
   UINT8 Green;
@@ -2716,6 +2741,7 @@ DumpSecLog (
   HeadB     = 0;
   ZeroMem (mSecLogLines, sizeof (mSecLogLines));
   mSecLogMarkCount = 0;
+  mInitrdVerdict   = 0;
 
   if (!IsMappedRam (SEC_LOG_BASE, SEC_LOG_SIZE)) {
     PaintScreen (0x00, 0x00, 0x00);
@@ -2750,15 +2776,68 @@ DumpSecLog (
         // the panel and left the panic - the only part that says why it ended -
         // off it. A ring buffer that stops filling is not a ring.
         //
+        //
+        // v13.64: one pass, one verdict. Every string below is printed once,
+        // and only on one of the two paths the arm64 init code can take, so the
+        // byte this sets says whether the range reached the kernel and what the
+        // kernel did with it - the question the panic screen alone cannot
+        // answer.
+        //
+        Line = mSecLogLines[LineCount % SEC_LOG_LINES];
+        if (LineContains (Line, "Trying to unpack rootfs image as initramfs")) {
+          mInitrdVerdict |= 0x01;
+        }
+
+        if (LineContains (Line, "rootfs image is not initramfs")) {
+          mInitrdVerdict |= 0x02;
+        }
+
+        if (LineContains (Line, "initrd not fully accessible")) {
+          mInitrdVerdict |= 0x04;
+        }
+
+        if (LineContains (Line, "Run /init as init process")) {
+          mInitrdVerdict |= 0x08;
+        }
+
+        if (LineContains (Line, "Freeing initrd memory")) {
+          mInitrdVerdict |= 0x10;
+        }
+
+        if (LineContains (Line, "Kernel command line")) {
+          mInitrdVerdict |= 0x20;
+        }
+
+        if (LineContains (Line, "Booting Linux")) {
+          mInitrdVerdict |= 0x40;
+        }
+
+        if (LineContains (Line, "A54X INIT-")) {
+          mInitrdVerdict |= 0x80;
+        }
+
         if (mSecLogMarkCount < (UINTN)SEC_LOG_MARK_LINES) {
-          if (LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "initrd") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "initramfs") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "rootfs") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "unpack") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "Unpack") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "VFS") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "panic") ||
-              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "A54X"))
+          //
+          // v13.64: the opening of the boot joins the list. The range the
+          // firmware published appears in the kernel's own "Kernel command
+          // line" and, if the kernel took it, in the unpack and free lines -
+          // and those are printed in the first second, which is exactly the
+          // part of the window no photo has ever covered.
+          //
+          if (LineContains (Line, "initrd") ||
+              LineContains (Line, "initramfs") ||
+              LineContains (Line, "rootfs") ||
+              LineContains (Line, "unpack") ||
+              LineContains (Line, "Unpack") ||
+              LineContains (Line, "VFS") ||
+              LineContains (Line, "panic") ||
+              LineContains (Line, "Freeing") ||
+              LineContains (Line, "ramdisk") ||
+              LineContains (Line, "Machine model") ||
+              LineContains (Line, "Kernel command") ||
+              LineContains (Line, "Memory:") ||
+              LineContains (Line, "Booting Linux") ||
+              LineContains (Line, "A54X"))
           {
             CopyMem (
               mSecLogMark[mSecLogMarkCount],
@@ -2854,7 +2933,7 @@ DumpSecLog (
   }
 
   PaintScreen (Red, Green, Blue);
-  PaintString (24, 40, 3, "PREV BOOT LOG HEAD");
+  PaintString (24, 40, 3, "PREV BOOT LOG HEAD 1364");
 
   //
   // The firmware-side half: which boot this is, which boot the page came
@@ -2924,7 +3003,7 @@ DumpSecLog (
   // is the only value of INITRD STAT that can boot a rootfs.
   //
   Y += 10;
-  if ((Y + 130) <= Bottom) {
+  if ((Y + 150) <= Bottom) {
     PaintString (24, Y, 2, "INITRD SRC");
     PaintHex (24 + 13 * 16, Y, 2, mInitrdSrc, 9);
     PaintString (24, Y + 22, 2, "INITRD PUB");
@@ -2935,7 +3014,15 @@ DumpSecLog (
     PaintHex (24 + 13 * 16, Y + 66, 2, mInitrdSize, 6);
     PaintString (24, Y + 88, 2, "INITRD STAT");
     PaintHex (24 + 13 * 16, Y + 88, 2, mInitrdStatus, 2);
-    Y += 112;
+    //
+    // v13.64: the previous boot's own answer to the same question, one bit per
+    // line the arm64 init path can print only once. 0x00 is a boot that never
+    // wrote a log; 0x40 alone is a kernel that started and said nothing about
+    // an initramfs, which is what a cleared range looks like from this side.
+    //
+    PaintString (24, Y + 110, 2, "KINITRD BIT");
+    PaintHex (24 + 13 * 16, Y + 110, 2, (UINT64)mInitrdVerdict, 2);
+    Y += 134;
   }
 
   //
@@ -3757,7 +3844,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.63 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.64 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -3960,7 +4047,17 @@ A54xLinuxStart (
   // EFI stub reads it as u16 and converts it to the Linux command line; a
   // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
   CHAR16                      CmdLine[640] =
-    L"console=ram loglevel=7 ignore_loglevel panic=0 nokaslr "
+    //
+    // v13.64: panic=10, not panic=0. panic=0 halts for ever, so the PREV BOOT
+    // LOG panel - the only screen that carries the firmware's verdict and the
+    // kernel's answer at once - was never in a photo: it is painted before the
+    // kernel starts and nobody photographs the first twenty seconds. Ten
+    // seconds after the panic the kernel asks PSCI for SYSTEM_RESET, the phone
+    // boots again, and the panel comes back without anyone timing anything. A
+    // boot that halts instead still leaves the panic on screen exactly as it
+    // did in v13.63, so nothing is lost if the reset is refused.
+    //
+    L"console=ram loglevel=7 ignore_loglevel panic=10 nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
     // v13.62: keep the kernel out of EFI runtime services. The runtime code
@@ -4164,7 +4261,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.63: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.64: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4175,7 +4272,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.63: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.64: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4186,7 +4283,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.63: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.64: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4200,7 +4297,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.63: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.64: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4216,7 +4313,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.63: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.64: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4224,7 +4321,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.63: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.64: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4241,13 +4338,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.63: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.64: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.63: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.64: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4261,7 +4358,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.63: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.64: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4297,7 +4394,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.63: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.64: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4315,7 +4412,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.63: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.64: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4447,12 +4544,16 @@ A54xLinuxStart (
   }
 
   //
-  // The journal page is FD + FD_TO_JOURNAL and moves with the base, so it is
-  // the one bound left that is not a constant - it must stay above the copy
-  // or the next boot's record of this one is overwritten by an initramfs.
+  // v13.64: v13.63 tested the copy against FD + FD_TO_JOURNAL, a bound derived
+  // from mFdBase - the one address in this block that S-Boot chooses. A base
+  // low enough to put the journal page under the copy therefore failed the
+  // handoff and cleared /chosen, and a cleared range is indistinguishable from
+  // an initramfs that was never shipped. The bound that decides whether the
+  // kernel can read the copy is the Reserved row the memory map publishes, and
+  // that one is a constant.
   //
-  if (InitrdEnd > (mFdBase + (UINT64)FD_TO_JOURNAL)) {
-    InitrdStatus |= 0x08;            // the copy would land on the journal
+  if (InitrdEnd > PAYLOAD_WINDOW_END) {
+    InitrdStatus |= 0x08;            // the copy would leave the Reserved row
   }
 
   if (InitrdStatus == 0) {
@@ -4489,6 +4590,16 @@ A54xLinuxStart (
 
     mInitrdStart     = InitrdStart;
     mInitrdEnd       = InitrdEnd;
+    //
+    // The journal is the payload's own tail, so a low base can put it under
+    // the copy. That costs the next boot the record of this one, not the boot,
+    // so it is reported and not acted on. INITRD STAT then reads 0x20 beside a
+    // published range - which is the whole difference from v13.63.
+    //
+    if (InitrdEnd > (mFdBase + (UINT64)FD_TO_JOURNAL)) {
+      mInitrdStatus = 0x20;
+    }
+
     InitrdRangeValid = TRUE;
   } else {
     Print (
@@ -4861,7 +4972,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.63");
+    PaintString (24, 60, 4, "A54XMAP v13.64");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4973,7 +5084,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.63 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.64 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
