@@ -48,6 +48,23 @@ dmesg 2>/dev/null | tail -n 28 | while read -r line; do
     say "KLOG $line"
 done
 
+# v13.58: the eight cores, as the kernel registered them.
+#
+# "online" is the registration answer in its plainest form: the cpus the SMP
+# code actually brought up. One line per core then carries the MHz the cluster
+# is running at right now, straight out of the exynos_acme policy the kernel
+# built from the same /exynos-acme ladder the firmware panel prints. Both are
+# kept under 32 bytes because that is the longest run the firmware keeps when
+# it reads this window back on the next boot.
+say "A54XCPU online $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+cpu=0
+while [ "$cpu" -lt 8 ]; do
+    cur=$(cat "/sys/devices/system/cpu/cpu$cpu/cpufreq/scaling_cur_freq" 2>/dev/null)
+    [ -n "$cur" ] || cur=absent
+    say "A54XCPU c$cpu $cur"
+    cpu=$((cpu + 1))
+done
+
 say "INIT-OK idling"
 
 while true; do

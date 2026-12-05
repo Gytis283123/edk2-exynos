@@ -35,6 +35,9 @@
   UefiDecompressLib
   FdtLib
   PcdLib
+  ArmLib
+  ArmSmcLib
+  ArmHvcLib
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid

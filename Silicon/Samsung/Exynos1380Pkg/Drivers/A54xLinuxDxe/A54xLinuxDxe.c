@@ -24,6 +24,22 @@
   Nothing is read from storage: the blobs live in the image's zero
   padding, so the ESP/disk question does not gate this experiment.
 
+v13.58 asks the other seven cores a question. The device tree this driver
+already hands the kernel is the platform's own declaration of them: eight
+/cpus nodes (four ananke, four hercules, enable-method psci), a /psci node
+naming hvc, and /exynos-acme with one domain per cluster carrying the whole
+frequency ladder - 533-2210 MHz over nine steps for cpus 0-3, 533-2704 MHz
+over twelve for cpus 4-7, which is the table the stock kernel's exynos_acme
+driver builds its cpufreq policy from. The panel now prints that ladder per
+core next to the PSCI answer for every MPIDR: AFFINITY_INFO returns ON or
+OFF for a core the monitor knows and INVALID_PARAMETERS for one it does not,
+so 8/8 is the smallest statement that all eight can be registered before the
+kernel is asked to do it. The probe runs after the table is on screen, so a
+monitor that faults on the call leaves the inventory photographed rather
+than a blank panel. If the tree's conduit is the one that fails, the tree is
+corrected in place to the one that answered, which is the same fix the
+kernel would need for its own CPU_ON.
+
 v13.48 ended on a console the kernel owned: the photo after that flash is
 480x1920 text on the panel S-Boot set up, copied line for line - panic,
 _printk, uprintk, machine_restart - repeating with the yellow band this driver
@@ -337,6 +353,9 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 #include <Library/UefiDecompressLib.h>
 #include <Library/UefiLib.h>
 #include <Chipset/AArch64.h>
+#include <Library/ArmLib.h>
+#include <Library/ArmSmcLib.h>
+#include <Library/ArmHvcLib.h>
 #include <Protocol/A54xLinuxBoot.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/LoadedImage.h>
@@ -2860,6 +2879,736 @@ AppendUint (
  Buffer[*Used] = 0;
 }
 
+//
+// v13.58: the eight cores, the MHz each cluster offers, and the PSCI answer
+// for every one of them.
+//
+// Nothing until now asked the firmware's own view of the CPUs a question. The
+// kernel brings the secondaries up through PSCI by itself, and when that fails
+// the boot continues on the boot core and no screen says so. The device tree
+// this driver already hands the kernel is the platform's declaration of them,
+// and it is readable here: /cpus carries eight nodes (four ananke, four
+// hercules, enable-method psci, the MPIDR in reg) and /exynos-acme carries one
+// domain per cluster with the whole frequency ladder - sibling-cpus, min-freq,
+// max-freq and freq-table - which is the table the stock kernel's exynos_acme
+// driver turns into a cpufreq policy. Reading it costs nothing and needs no
+// driver of its own.
+//
+// The MHz figures are therefore the tree's, per cluster: cpus 0-3 have
+// 533-2210 MHz over nine steps and cpus 4-7 have 533-2704 MHz over twelve. The
+// runtime tables are shorter - the stock kernel's own log builds sixteen and
+// twenty entries after ECT clamps them - so both are true, and the panel says
+// which is which: DT is what this driver read, never a measured value.
+//
+// PSCI is asked twice per core. PSCI_VERSION confirms the conduit (the tree
+// names hvc, which is the path the kernel itself will take), and
+// AFFINITY_INFO for the core's own MPIDR returns ON, OFF or ON_PENDING for a
+// core the monitor knows and INVALID_PARAMETERS for one it does not. Eight
+// answers of the first kind is the smallest statement that the platform can
+// address all eight cores - the precondition CPU_ON needs, and exactly what
+// "registered" means before there is a kernel to register them in.
+//
+// The probe runs after the table is painted, so a monitor that faults on the
+// call leaves the inventory on the panel instead of a blank screen, and the
+// conduit the tree names is tried before the other one, so a tree that is
+// right costs no extra call.
+//
+#define A54X_MAX_CPUS           8
+#define A54X_MAX_CLUSTERS       4
+#define A54X_CPU_PANEL_TOP      520
+#define A54X_CPU_PANEL_HEIGHT   380
+#define A54X_CPU_UNKNOWN        (-1000)
+
+#define A54X_PSCI_VERSION       0x84000000U
+#define A54X_PSCI_FEATURES      0x8400000AU
+#define A54X_PSCI_AFFINITY_INFO 0xC4000004U
+#define A54X_PSCI_CPU_ON        0xC4000003U
+
+#define A54X_CONDUIT_NONE  0
+#define A54X_CONDUIT_HVC   1
+#define A54X_CONDUIT_SMC   2
+
+typedef struct {
+  UINT32    MpIdr;
+  UINT32    Capacity;
+  UINT32    DynPower;
+  UINT32    MinKhz;
+  UINT32    MaxKhz;
+  UINT32    Levels;
+  UINT32    Big;
+  CHAR8     Name[6];
+  INT32     State;
+  INT32     StateAlt;
+} A54X_CPU_ENTRY;
+
+typedef struct {
+  UINT32    First;
+  UINT32    Last;
+  UINT32    MinKhz;
+  UINT32    MaxKhz;
+  UINT32    Levels;
+  UINT32    Big;
+} A54X_CLUSTER_ENTRY;
+
+STATIC A54X_CPU_ENTRY      mA54xCpus[A54X_MAX_CPUS];
+STATIC A54X_CLUSTER_ENTRY  mA54xClusters[A54X_MAX_CLUSTERS];
+STATIC UINTN               mA54xCpuCount;
+STATIC UINTN               mA54xCpuLittle;
+STATIC UINTN               mA54xCpuBig;
+STATIC UINTN               mA54xClusterCount;
+STATIC BOOLEAN             mA54xCpuTableValid;
+
+STATIC UINTN   mA54xCpuEl;
+STATIC UINT32  mA54xCpuBootMpidr;
+STATIC UINT32  mA54xCpuBootMidr;
+STATIC UINT32  mA54xCpuCntFrq;
+STATIC UINT32  mA54xPsciVersion;
+STATIC UINTN   mA54xPsciDtMethod;
+STATIC INT32   mA54xPsciConduit;
+STATIC INT32   mA54xPsciCpuOn;
+STATIC UINTN   mA54xPsciAffinityOk;
+STATIC UINTN   mA54xPsciAffinityAltOk;
+STATIC BOOLEAN mA54xPsciProbed;
+STATIC BOOLEAN mA54xPsciMethodPatched;
+
+STATIC
+UINT32
+A54xCpuBe32 (
+  IN CONST UINT8  *Bytes,
+  IN UINTN        Length
+  )
+{
+  if ((Bytes == NULL) || (Length < 4)) {
+    return 0;
+  }
+
+  return ((UINT32)Bytes[0] << 24) | ((UINT32)Bytes[1] << 16) |
+         ((UINT32)Bytes[2] << 8) | (UINT32)Bytes[3];
+}
+
+/**
+  Parse the first cpu number of a /exynos-acme sibling-cpus list, and the
+  second when the list is a range. The lists on this SoC are "0-3" and
+  "4-7"; a single number is kept as a one-core domain rather than rejected.
+**/
+STATIC
+VOID
+A54xCpuParseRange (
+  IN  CONST CHAR8  *Text,
+  OUT UINTN        *First,
+  OUT UINTN        *Last
+  )
+{
+  UINTN    Index;
+  UINTN    Value;
+  BOOLEAN  Seen;
+
+  Index  = 0;
+  Value  = 0;
+  Seen   = FALSE;
+  *First = 0;
+  *Last  = 0;
+
+  if (Text == NULL) {
+    return;
+  }
+
+  while ((Text[Index] >= '0') && (Text[Index] <= '9')) {
+    Value = Value * 10 + (UINTN)(Text[Index] - '0');
+    Index++;
+    Seen = TRUE;
+  }
+
+  if (!Seen) {
+    return;
+  }
+
+  *First = Value;
+  *Last  = Value;
+  if (Text[Index] != '-') {
+    return;
+  }
+
+  Index++;
+  Value = 0;
+  Seen  = FALSE;
+  while ((Text[Index] >= '0') && (Text[Index] <= '9')) {
+    Value = Value * 10 + (UINTN)(Text[Index] - '0');
+    Index++;
+    Seen = TRUE;
+  }
+
+  if (Seen) {
+    *Last = Value;
+  }
+}
+
+STATIC
+BOOLEAN
+A54xPsciVersionSane (
+  IN UINT32  Version
+  )
+{
+  //
+  // A monitor that implements PSCI_VERSION answers 1 (PSCI 0.2), 0x00010000
+  // or 0x00010001 (1.0 and 1.1). Anything outside that shape is a stub
+  // answering through the same register, and 0xFFFFFFFF is what comes back
+  // when the conduit is not connected at all.
+  //
+  return (BOOLEAN)((Version >= 1U) && ((Version >> 16) <= 3U) &&
+                   ((Version & 0xFFFFU) <= 99U));
+}
+
+/**
+  One PSCI call through the given conduit. Only the first return register is
+  kept: PSCI_VERSION, PSCI_FEATURES and AFFINITY_INFO all answer there.
+**/
+STATIC
+UINT32
+A54xCpuPsciCall (
+  IN BOOLEAN  Hvc,
+  IN UINTN    Function,
+  IN UINTN    Arg1,
+  IN UINTN    Arg2,
+  IN UINTN    Arg3
+  )
+{
+  if (Hvc) {
+    ARM_HVC_ARGS  Args;
+
+    ZeroMem (&Args, sizeof (Args));
+    Args.Arg0 = Function;
+    Args.Arg1 = Arg1;
+    Args.Arg2 = Arg2;
+    Args.Arg3 = Arg3;
+    ArmCallHvc (&Args);
+    return (UINT32)Args.Arg0;
+  } else {
+    ARM_SMC_ARGS  Args;
+
+    ZeroMem (&Args, sizeof (Args));
+    Args.Arg0 = Function;
+    Args.Arg1 = Arg1;
+    Args.Arg2 = Arg2;
+    Args.Arg3 = Arg3;
+    ArmCallSmc (&Args);
+    return (UINT32)Args.Arg0;
+  }
+}
+
+/**
+  Read the CPU declaration out of the device tree: one entry per /cpus node
+  (MPIDR, part, capacity) and, from /exynos-acme, the cluster ladder that
+  entry belongs to. The boot core's own registers are read here as well, so
+  the first paint can show them before PSCI is touched.
+**/
+STATIC
+VOID
+A54xCpuScan (
+  IN CONST VOID  *Fdt
+  )
+{
+  INT32               Cpus;
+  INT32               Node;
+  INT32               Acme;
+  INT32               Domain;
+  CONST UINT8         *Prop;
+  INT32               Length;
+  UINTN               Index;
+  UINTN               First;
+  UINTN               Last;
+  A54X_CPU_ENTRY      *Cpu;
+  A54X_CLUSTER_ENTRY  *Cluster;
+
+  mA54xCpuCount          = 0;
+  mA54xCpuLittle         = 0;
+  mA54xCpuBig            = 0;
+  mA54xClusterCount      = 0;
+  mA54xCpuTableValid     = FALSE;
+  mA54xPsciConduit       = A54X_CONDUIT_NONE;
+  mA54xPsciDtMethod      = A54X_CONDUIT_NONE;
+  mA54xPsciVersion       = 0;
+  mA54xPsciCpuOn         = -1;
+  mA54xPsciAffinityOk    = 0;
+  mA54xPsciAffinityAltOk = 0;
+  mA54xPsciProbed        = FALSE;
+  mA54xPsciMethodPatched = FALSE;
+  ZeroMem (mA54xCpus, sizeof (mA54xCpus));
+  ZeroMem (mA54xClusters, sizeof (mA54xClusters));
+
+  mA54xCpuEl        = (ArmReadCurrentEL () >> 2) & 0x3;
+  mA54xCpuBootMpidr = (UINT32)ArmReadMpidr ();
+  mA54xCpuBootMidr  = (UINT32)ArmReadMidr ();
+  mA54xCpuCntFrq    = (UINT32)ArmReadCntFrq ();
+
+  if ((Fdt == NULL) || (fdt_check_header (Fdt) != 0)) {
+    return;
+  }
+
+  Cpus = fdt_path_offset (Fdt, "/cpus");
+  if (Cpus < 0) {
+    return;
+  }
+
+  fdt_for_each_subnode (Node, Fdt, Cpus) {
+    Prop = fdt_getprop (Fdt, Node, "device_type", &Length);
+    if ((Prop == NULL) || (Length < 4) ||
+        (AsciiStrCmp ((CHAR8 *)Prop, "cpu") != 0) ||
+        (mA54xCpuCount >= A54X_MAX_CPUS))
+    {
+      continue;
+    }
+
+    Cpu           = &mA54xCpus[mA54xCpuCount];
+    Cpu->State    = A54X_CPU_UNKNOWN;
+    Cpu->StateAlt = A54X_CPU_UNKNOWN;
+
+    Prop = fdt_getprop (Fdt, Node, "reg", &Length);
+    if ((Prop != NULL) && (Length >= 4)) {
+      for (Index = 0; (Index < (UINTN)Length) && (Index < 8); Index++) {
+        Cpu->MpIdr = (Cpu->MpIdr << 8) | Prop[Index];
+      }
+    }
+
+    Prop = fdt_getprop (Fdt, Node, "compatible", &Length);
+    if (Prop != NULL) {
+      if (LineContains ((CHAR8 *)Prop, "hercules")) {
+        Cpu->Big = 1;
+        AppendText (Cpu->Name, sizeof (Cpu->Name), "A78");
+      } else if (LineContains ((CHAR8 *)Prop, "ananke")) {
+        Cpu->Big = 0;
+        AppendText (Cpu->Name, sizeof (Cpu->Name), "A55");
+      } else {
+        Cpu->Big = 0;
+        AppendText (Cpu->Name, sizeof (Cpu->Name), "ARM");
+      }
+    }
+
+    Prop = fdt_getprop (Fdt, Node, "capacity-dmips-mhz", &Length);
+    if (Prop != NULL) {
+      Cpu->Capacity = A54xCpuBe32 (Prop, (UINTN)Length);
+    }
+
+    Prop = fdt_getprop (Fdt, Node, "dynamic-power-coefficient", &Length);
+    if (Prop != NULL) {
+      Cpu->DynPower = A54xCpuBe32 (Prop, (UINTN)Length);
+    }
+
+    if (Cpu->Big != 0) {
+      mA54xCpuBig++;
+    } else {
+      mA54xCpuLittle++;
+    }
+
+    mA54xCpuCount++;
+  }
+
+  if (mA54xCpuCount == 0) {
+    return;
+  }
+
+  mA54xCpuTableValid = TRUE;
+
+  //
+  // The ladder. One /exynos-acme domain per cluster; the domain lists its
+  // cores as "0-3", and min-freq, max-freq and freq-table are the whole
+  // range of that cluster. A cpu the tree forgot keeps a zero ladder, and
+  // the panel then shows 0-0MHz rather than a number this driver invented.
+  //
+  Acme = fdt_path_offset (Fdt, "/exynos-acme");
+  if (Acme < 0) {
+    return;
+  }
+
+  fdt_for_each_subnode (Domain, Fdt, Acme) {
+    Prop = fdt_getprop (Fdt, Domain, "sibling-cpus", &Length);
+    if ((Prop == NULL) || (Length < 2) ||
+        (mA54xClusterCount >= A54X_MAX_CLUSTERS))
+    {
+      continue;
+    }
+
+    A54xCpuParseRange ((CHAR8 *)Prop, &First, &Last);
+    if ((First >= mA54xCpuCount) || (First > Last)) {
+      continue;
+    }
+
+    if (Last >= mA54xCpuCount) {
+      Last = mA54xCpuCount - 1;
+    }
+
+    Cluster        = &mA54xClusters[mA54xClusterCount];
+    Cluster->First = (UINT32)First;
+    Cluster->Last  = (UINT32)Last;
+    Cluster->Big   = mA54xCpus[First].Big;
+
+    Prop = fdt_getprop (Fdt, Domain, "min-freq", &Length);
+    if (Prop != NULL) {
+      Cluster->MinKhz = A54xCpuBe32 (Prop, (UINTN)Length);
+    }
+
+    Prop = fdt_getprop (Fdt, Domain, "max-freq", &Length);
+    if (Prop != NULL) {
+      Cluster->MaxKhz = A54xCpuBe32 (Prop, (UINTN)Length);
+    }
+
+    //
+    // freq-table is pairs of (frequency kHz, voltage uV), so the number of
+    // steps the cluster can run at is the byte length over two cells.
+    //
+    Prop = fdt_getprop (Fdt, Domain, "freq-table", &Length);
+    if (Prop != NULL) {
+      Cluster->Levels = (UINT32)((UINTN)Length / 8);
+    }
+
+    for (Index = First; Index <= Last; Index++) {
+      mA54xCpus[Index].MinKhz = Cluster->MinKhz;
+      mA54xCpus[Index].MaxKhz = Cluster->MaxKhz;
+      mA54xCpus[Index].Levels = Cluster->Levels;
+    }
+
+    mA54xClusterCount++;
+  }
+}
+
+/**
+  Ask the monitor about the cores. Nothing here brings one up:
+  AFFINITY_INFO is the read-only question that says whether the monitor
+  knows the MPIDR at all, which is what a later CPU_ON needs.
+**/
+STATIC
+VOID
+A54xPsciProbe (
+  IN CONST VOID  *Fdt
+  )
+{
+  INT32        PsciOff;
+  CONST UINT8  *Prop;
+  INT32        Length;
+  UINT32       Version;
+  UINT32       Result;
+  UINTN        Index;
+  UINTN        Target;
+  CONST CHAR8  *Name;
+  BOOLEAN      Hvc;
+
+  PsciOff = -1;
+  if ((Fdt != NULL) && (fdt_check_header (Fdt) == 0)) {
+    PsciOff = fdt_path_offset (Fdt, "/psci");
+    if (PsciOff >= 0) {
+      Prop = fdt_getprop (Fdt, PsciOff, "method", &Length);
+      if ((Prop != NULL) && (Length >= 3)) {
+        if (LineContains ((CHAR8 *)Prop, "hvc")) {
+          mA54xPsciDtMethod = A54X_CONDUIT_HVC;
+        } else if (LineContains ((CHAR8 *)Prop, "smc")) {
+          mA54xPsciDtMethod = A54X_CONDUIT_SMC;
+        }
+      }
+    }
+  }
+
+  //
+  // The conduit the tree names, first. hvc is only legal from EL1: executed
+  // at EL2 it is undefined, so a firmware that took the machine above the
+  // monitor must not reach for it, and the panel says which EL this is.
+  //
+  if ((mA54xPsciDtMethod == A54X_CONDUIT_HVC) && (mA54xCpuEl == 1)) {
+    Version = A54xCpuPsciCall (TRUE, A54X_PSCI_VERSION, 0, 0, 0);
+    if (A54xPsciVersionSane (Version)) {
+      mA54xPsciConduit = A54X_CONDUIT_HVC;
+      mA54xPsciVersion = Version;
+    }
+  } else if (mA54xPsciDtMethod == A54X_CONDUIT_SMC) {
+    Version = A54xCpuPsciCall (FALSE, A54X_PSCI_VERSION, 0, 0, 0);
+    if (A54xPsciVersionSane (Version)) {
+      mA54xPsciConduit = A54X_CONDUIT_SMC;
+      mA54xPsciVersion = Version;
+    }
+  }
+
+  //
+  // The tree did not answer, or named nothing: try what this EL can take.
+  //
+  if (mA54xPsciConduit == A54X_CONDUIT_NONE) {
+    if (mA54xCpuEl == 1) {
+      Version = A54xCpuPsciCall (TRUE, A54X_PSCI_VERSION, 0, 0, 0);
+      if (A54xPsciVersionSane (Version)) {
+        mA54xPsciConduit = A54X_CONDUIT_HVC;
+        mA54xPsciVersion = Version;
+      }
+    }
+
+    if ((mA54xPsciConduit == A54X_CONDUIT_NONE) && (mA54xCpuEl <= 2)) {
+      Version = A54xCpuPsciCall (FALSE, A54X_PSCI_VERSION, 0, 0, 0);
+      if (A54xPsciVersionSane (Version)) {
+        mA54xPsciConduit = A54X_CONDUIT_SMC;
+        mA54xPsciVersion = Version;
+      }
+    }
+  }
+
+  if (mA54xPsciConduit == A54X_CONDUIT_NONE) {
+    mA54xPsciProbed = TRUE;
+    return;
+  }
+
+  //
+  // The tree and the monitor disagree: correct the tree to the conduit that
+  // answered, in place, so the kernel's own CPU_ON takes the path that exists
+  // on this firmware. "hvc" and "smc" are the same three bytes plus NUL, so
+  // the property is rewritten without moving anything in the blob.
+  //
+  if ((PsciOff >= 0) && (mA54xPsciDtMethod != A54X_CONDUIT_NONE) &&
+      (mA54xPsciDtMethod != (UINTN)mA54xPsciConduit))
+  {
+    Name = (mA54xPsciConduit == A54X_CONDUIT_HVC) ? "hvc" : "smc";
+    Prop = fdt_getprop (Fdt, PsciOff, "method", &Length);
+    if ((Prop != NULL) && (Length == 4) &&
+        (fdt_setprop_inplace ((VOID *)Fdt, PsciOff, "method", Name, 4) == 0))
+    {
+      mA54xPsciMethodPatched = TRUE;
+      mA54xPsciDtMethod      = (UINTN)mA54xPsciConduit;
+    }
+  }
+
+  Hvc = (BOOLEAN)(mA54xPsciConduit == A54X_CONDUIT_HVC);
+
+  mA54xPsciCpuOn = (INT32)A54xCpuPsciCall (
+                            Hvc,
+                            A54X_PSCI_FEATURES,
+                            A54X_PSCI_CPU_ON,
+                            0,
+                            0
+                            );
+
+  for (Index = 0; Index < mA54xCpuCount; Index++) {
+    Result = A54xCpuPsciCall (
+               Hvc,
+               A54X_PSCI_AFFINITY_INFO,
+               mA54xCpus[Index].MpIdr,
+               0,
+               0
+               );
+    mA54xCpus[Index].State = (INT32)Result;
+    if (Result <= 2) {
+      mA54xPsciAffinityOk++;
+    }
+
+    //
+    // The other way this SoC could lay its clusters out - two clusters of
+    // four, Aff1 for the cluster - is asked as well. It costs one call per
+    // core and tells a tree whose reg values do not match the monitor apart
+    // from a monitor that has no second cluster at all.
+    //
+    Target = (Index < 4) ? Index : ((Index - 4) | 0x100);
+    Result = A54xCpuPsciCall (
+               Hvc,
+               A54X_PSCI_AFFINITY_INFO,
+               Target,
+               0,
+               0
+               );
+    mA54xCpus[Index].StateAlt = (INT32)Result;
+    if (Result <= 2) {
+      mA54xPsciAffinityAltOk++;
+    }
+  }
+
+  mA54xPsciProbed = TRUE;
+}
+
+STATIC
+UINTN
+AppendSigned (
+  OUT CHAR8 *Buffer,
+  IN UINTN Size,
+  IN INT32 Value
+  )
+{
+  UINTN Len;
+
+  if (Value < 0) {
+    Len = AppendText (Buffer, Size, "-");
+    return Len + AppendNumber (Buffer + Len, Size - Len, (UINTN)(-Value));
+  }
+
+  return AppendNumber (Buffer, Size, (UINTN)Value);
+}
+
+/**
+  The PSCI answer as three letters. ON is what a core that is already running
+  returns; off is a core the monitor knows and has parked, which is just as
+  good a registration answer; E<n> is the monitor's own error code.
+**/
+STATIC
+UINTN
+AppendCpuState (
+  OUT CHAR8 *Buffer,
+  IN UINTN Size,
+  IN INT32 State
+  )
+{
+  if (State == A54X_CPU_UNKNOWN) {
+    return AppendText (Buffer, Size, "--");
+  }
+
+  if (State == 0) {
+    return AppendText (Buffer, Size, "ON");
+  }
+
+  if (State == 1) {
+    return AppendText (Buffer, Size, "off");
+  }
+
+  if (State == 2) {
+    return AppendText (Buffer, Size, "pend");
+  }
+
+  return AppendSigned (Buffer, Size, State);
+}
+
+/**
+  Paint the CPU table. It is painted twice: once from the device tree alone,
+  before PSCI is called, and once after, so a fault in the probe is
+  photographed as the inventory rather than as a blank panel.
+**/
+STATIC
+VOID
+A54xCpuPaint (
+  VOID
+  )
+{
+  CHAR8  Line[96];
+  UINTN  Len;
+  UINTN  Index;
+  UINTN  Cluster;
+
+  if (!mA54xCpuTableValid) {
+    return;
+  }
+
+  PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
+
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.58 DT ");
+  Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
+  Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
+  Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
+  Len += AppendText (Line + Len, sizeof (Line) - Len, " A78 ");
+  Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuBig);
+  PaintString (24, A54X_CPU_PANEL_TOP, 2, Line);
+
+  Len = AppendText (Line, sizeof (Line), "PSCI ");
+  if (!mA54xPsciProbed) {
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "probe pending EL");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuEl);
+  } else if (mA54xPsciConduit == A54X_CONDUIT_NONE) {
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "none EL");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuEl);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " dt ");
+    if (mA54xPsciDtMethod == A54X_CONDUIT_HVC) {
+      Len += AppendText (Line + Len, sizeof (Line) - Len, "hvc");
+    } else if (mA54xPsciDtMethod == A54X_CONDUIT_SMC) {
+      Len += AppendText (Line + Len, sizeof (Line) - Len, "smc");
+    } else {
+      Len += AppendText (Line + Len, sizeof (Line) - Len, "no node");
+    }
+  } else {
+    Len += AppendText (Line + Len, sizeof (Line) - Len,
+                       (mA54xPsciConduit == A54X_CONDUIT_HVC) ? "hvc" : "smc");
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " v");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xPsciVersion >> 16);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, ".");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xPsciVersion & 0xFFFFU);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " EL");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuEl);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " on");
+    Len += AppendSigned (Line + Len, sizeof (Line) - Len, mA54xPsciCpuOn);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " ");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xPsciAffinityOk);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "/");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " alt");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xPsciAffinityAltOk);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "/");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
+  }
+
+  PaintString (24, A54X_CPU_PANEL_TOP + 30, 2, Line);
+
+  Len = AppendText (Line, sizeof (Line), "MIDR ");
+  AppendHexFixed (Line + Len, 8, mA54xCpuBootMidr);
+  Len += 8;
+  Len += AppendText (Line + Len, sizeof (Line) - Len, " MPIDR ");
+  AppendHexFixed (Line + Len, 8, mA54xCpuBootMpidr);
+  Len += 8;
+  Len += AppendText (Line + Len, sizeof (Line) - Len, " CNTFRQ ");
+  Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCntFrq);
+  PaintString (24, A54X_CPU_PANEL_TOP + 60, 2, Line);
+
+  Len = AppendText (Line, sizeof (Line), "DT ");
+  if (mA54xClusterCount == 0) {
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "no /exynos-acme ladder");
+  }
+
+  for (Cluster = 0; Cluster < mA54xClusterCount; Cluster++) {
+    if (Cluster != 0) {
+      Len += AppendText (Line + Len, sizeof (Line) - Len, " | ");
+    }
+
+    Len += AppendText (Line + Len, sizeof (Line) - Len,
+                       (mA54xClusters[Cluster].Big != 0) ? "A78 " : "A55 ");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len,
+                         mA54xClusters[Cluster].MinKhz / 1000);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "-");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len,
+                         mA54xClusters[Cluster].MaxKhz / 1000);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "MHz ");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len,
+                         mA54xClusters[Cluster].Levels);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "lv");
+  }
+
+  if (mA54xPsciMethodPatched) {
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " FIX ");
+    Len += AppendText (Line + Len, sizeof (Line) - Len,
+                       (mA54xPsciConduit == A54X_CONDUIT_HVC) ? "hvc" : "smc");
+  }
+
+  PaintString (24, A54X_CPU_PANEL_TOP + 90, 2, Line);
+
+  for (Index = 0; Index < mA54xCpuCount; Index++) {
+    Len  = AppendText (Line, sizeof (Line), "CPU");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, Index);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " ");
+    AppendHexFixed (Line + Len, 8, mA54xCpus[Index].MpIdr);
+    Len += 8;
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " ");
+    Len += AppendText (Line + Len, sizeof (Line) - Len, mA54xCpus[Index].Name);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, " ");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len,
+                         mA54xCpus[Index].MinKhz / 1000);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "-");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len,
+                         mA54xCpus[Index].MaxKhz / 1000);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "MHz ");
+    Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpus[Index].Levels);
+    Len += AppendText (Line + Len, sizeof (Line) - Len, "lv ");
+    Len += AppendCpuState (Line + Len, sizeof (Line) - Len, mA54xCpus[Index].State);
+    PaintString (24, A54X_CPU_PANEL_TOP + 126 + Index * 28, 2, Line);
+
+    Print (L"linux: cpu%u mpidr=0x%x %a capacity=%u khz=%u-%u levels=%u psci=%d alt=%d\r\n",
+           Index,
+           mA54xCpus[Index].MpIdr,
+           mA54xCpus[Index].Name,
+           mA54xCpus[Index].Capacity,
+           mA54xCpus[Index].MinKhz,
+           mA54xCpus[Index].MaxKhz,
+           mA54xCpus[Index].Levels,
+           mA54xCpus[Index].State,
+           mA54xCpus[Index].StateAlt);
+  }
+}
+
 STATIC
 EFI_STATUS
 A54xLinuxStart (
@@ -3121,7 +3870,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.57: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.58: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3132,7 +3881,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.57: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.58: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3143,7 +3892,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.57: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.58: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -3157,7 +3906,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.57: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.58: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -3173,7 +3922,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.57: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.58: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -3181,7 +3930,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.57: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.58: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -3198,13 +3947,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.57: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.58: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.57: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.58: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -3218,7 +3967,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.57: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.58: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -3254,7 +4003,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.57: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.58: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -3272,7 +4021,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.57: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.58: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -3754,7 +4503,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.57");
+    PaintString (24, 60, 4, "A54XMAP v13.58");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -3795,7 +4544,22 @@ A54xLinuxStart (
     }
     PaintString (24, 390, 2, Line);
 
-    PaintString (24, 470, 2, "PHOTO THIS THEN WAIT FOR PREV LOG");
+    //
+    // v13.58: the CPU table. The device tree is read and painted first, so the
+    // inventory is on the panel before PSCI is called: a monitor that faults on
+    // the probe leaves eight photographed cores behind instead of nothing. The
+    // second paint adds the answers.
+    //
+    A54xCpuScan ((CONST VOID *)(UINTN)mDtbBase);
+    if (mA54xCpuTableValid) {
+      A54xCpuPaint ();
+      A54xPsciProbe ((CONST VOID *)(UINTN)mDtbBase);
+      A54xCpuPaint ();
+    } else {
+      PaintString (24, A54X_CPU_PANEL_TOP, 2, "CPU DT: no /cpus node");
+    }
+
+    PaintString (24, 872, 2, "PHOTO THIS THEN WAIT FOR PREV LOG");
     HoldFor (15);
   }
  }
@@ -3834,7 +4598,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.57 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.58 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
