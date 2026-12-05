@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack a host directory tree into a deterministic newc cpio.gz initramfs.
+"""Pack a host directory tree into a deterministic newc cpio initramfs.
 
 Same archive dialect as mkinitramfs.py (magic 070701, zeroed mtime/uid/gid,
 names as plain relative paths, 512-byte trailer padding), but it walks a real
@@ -7,18 +7,30 @@ tree so the image can carry a static busybox and the files it needs.
 
 Symlinks are supplied out of band with --links, because Windows hosts cannot
 reliably create them: each line is "<path><tab><target>", emitted as a cpio
-symlink entry rather than copied.  The length stamp is the little-endian byte
-size in a 256-byte page, the contract A54xLinuxDxe reads at 0x217FF00.
+symlink entry rather than copied.
 
-Usage: mkrootfs.py <rootdir> <out.cpio.gz> <out.stamp> [slot_size] [--links f]
+The length stamp is a 256-byte page the driver reads at 0x217FF00:
+
+    +0  u32 little-endian payload byte count
+    +4  u32 little-endian CRC-32 of those bytes (zlib/IEEE, == CalculateCrc32)
+    +8  u32 little-endian tag 0x4F495043, "CPIO" for an uncompressed archive
+
+v13.65 introduces the CRC and the tag; a driver that predates them reads only
+the first word, so --format gzip still produces the v13.40..v13.64 shape.
+
+Usage: mkrootfs.py <rootdir> <out> <out.stamp> [slot] [--links f]
+                   [--exec path]... [--format cpio|gzip]
 """
 import gzip
 import os
 import stat
 import struct
 import sys
+import zlib
 
 FMT = b"070701"
+TAG_CPIO = 0x4F495043   # "CPIO"
+TAG_GZIP = 0x50495A47   # "GZIP"
 
 
 def _hdr(ino, mode, nlink, size, namesize):
@@ -97,16 +109,24 @@ def build(root, links, execs):
 def main():
     argv = sys.argv[1:]
     links_path = None
-    if "--links" in argv:
-        i = argv.index("--links")
-        links_path = argv[i + 1]
-        del argv[i:i + 2]
+    fmt = "gzip"
+    for flag in ("--links", "--format"):
+        if flag in argv:
+            i = argv.index(flag)
+            value = argv[i + 1]
+            del argv[i:i + 2]
+            if flag == "--links":
+                links_path = value
+            else:
+                fmt = value
+    if fmt not in ("cpio", "gzip"):
+        raise SystemExit("--format must be cpio or gzip")
     if len(argv) < 3:
         raise SystemExit(
-            "usage: mkrootfs.py <rootdir> <out.cpio.gz> <out.stamp> [slot] "
-            "[--links f] [--exec path]...")
+            "usage: mkrootfs.py <rootdir> <out> <out.stamp> [slot] "
+            "[--links f] [--exec path]... [--format cpio|gzip]")
 
-    root, out_gz, out_stamp = argv[0:3]
+    root, out_path, out_stamp = argv[0:3]
     slot = int(argv[3], 0) if len(argv) > 3 else 0x200000
     links = {}
     execs = []
@@ -122,19 +142,25 @@ def main():
             path, target = line.split("\t")
             links[path] = target
     blob, items = build(root, links, execs)
-    gz = gzip.compress(blob, 9, mtime=0)
-    if len(gz) > slot:
+    if fmt == "gzip":
+        payload = gzip.compress(blob, 9, mtime=0)
+        tag = TAG_GZIP
+    else:
+        payload = blob
+        tag = TAG_CPIO
+    if len(payload) > slot:
         raise SystemExit("initramfs %d bytes does not fit slot 0x%x"
-                         % (len(gz), slot))
-    open(out_gz, "wb").write(gz)
-    stamp = struct.pack("<I", len(gz)) + b"\x00" * (0x100 - 4)
+                         % (len(payload), slot))
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    open(out_path, "wb").write(payload)
+    stamp = struct.pack("<III", len(payload), crc, tag) + b"\x00" * (0x100 - 12)
     open(out_stamp, "wb").write(stamp)
     biggest = sorted(((len(d), p) for p, (k, d) in items.items() if d),
                      reverse=True)[:4]
-    print("rootfs %d entries (%d links), cpio %d bytes, gzip %d bytes, "
-          "slot 0x%x, free 0x%x"
-          % (len(items), len(links), len(blob), len(gz), slot,
-             slot - len(gz)))
+    print("rootfs %d entries (%d links), cpio %d bytes, %s %d bytes, "
+          "crc 0x%08X, slot 0x%x, free 0x%x"
+          % (len(items), len(links), len(blob), fmt, len(payload), crc, slot,
+             slot - len(payload)))
     for size, path in biggest:
         print("  %8d %s" % (size, path))
     print("stamp %s" % out_stamp)
