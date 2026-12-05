@@ -548,6 +548,22 @@ STATIC_ASSERT (
 #define FD_TO_INITRD_LEN     (0x0216EF00U)   // INITRD_LEN_RVA (0x0217FF00) - FD_RVA
 #define FD_TO_INITRD         (0x0216F000U)   // INITRD_RVA     (0x02180000) - FD_RVA
 #define INITRD_SLOT_SIZE      (0x00200000U)   // initramfs window, PE tail ends 0x2380000
+//
+// v13.63: the initramfs gets a destination of its own, on a fixed address, the
+// way the DTB already does. v13.62 reached PID 1 and then panicked in
+// mount_block_root() with an empty rootfs, and the kernel said nothing about
+// the initramfs - which is what this driver does when its four window tests
+// fail: it clears /chosen and boots a kernel that cannot find /init. Three of
+// those four tests were comparisons against mFdBase, i.e. against wherever
+// S-Boot happened to load the image this boot, so the same source could hand
+// the kernel a range on one flash and drop it on the next. The copy below
+// makes the published range a build-time constant.
+//
+#define PAYLOAD_WINDOW_INITRD ((UINT64)0x82300000)
+STATIC_ASSERT (
+  PAYLOAD_WINDOW_DTB + DTB_SIZE <= PAYLOAD_WINDOW_INITRD,
+  "the DTB copy must end before the initramfs destination"
+  );
 
 //
 // The FV header starts with 16 bytes of ZeroVector, then the signature.
@@ -2248,6 +2264,22 @@ HoldFor (
 // stack is left.
 //
 STATIC CHAR8  mSecLogLines[SEC_LOG_LINES][SEC_LOG_WIDTH];
+//
+// v13.63: the lines that name the initramfs, kept beside the ring above, plus
+// the numbers the install block published. The ring shows the tail of the
+// previous boot - the panic - and these twelve lines show the decision it came
+// from, which no photo has ever reached. One photo of PREV BOOT LOG now says
+// both whether this firmware handed a range over and whether the kernel
+// unpacked it.
+//
+#define SEC_LOG_MARK_LINES   12
+STATIC CHAR8  mSecLogMark[SEC_LOG_MARK_LINES][SEC_LOG_WIDTH];
+STATIC UINTN  mSecLogMarkCount;
+STATIC UINT64 mInitrdSrc;
+STATIC UINT64 mInitrdStart;
+STATIC UINT64 mInitrdEnd;
+STATIC UINT64 mInitrdSize;
+STATIC UINT64 mInitrdStatus;
 
 //
 // The journal page and the values read from it. Static for the same reason the
@@ -2659,6 +2691,7 @@ DumpSecLog (
   BOOLEAN HasKernel;
   CHAR8 *ClassText;
   CHAR8 BootLine[48];
+  UINTN                         Bottom;
 
   Gop = NULL;
   if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop)) ||
@@ -2682,6 +2715,7 @@ DumpSecLog (
   HeadA     = 0;
   HeadB     = 0;
   ZeroMem (mSecLogLines, sizeof (mSecLogLines));
+  mSecLogMarkCount = 0;
 
   if (!IsMappedRam (SEC_LOG_BASE, SEC_LOG_SIZE)) {
     PaintScreen (0x00, 0x00, 0x00);
@@ -2710,16 +2744,32 @@ DumpSecLog (
         }
 
         mSecLogLines[LineCount % SEC_LOG_LINES][Column] = 0;
-        LineCount++;
         //
-        // v13.44: stop once the first SEC_LOG_LINES lines are in hand. The
-        // table is a ring, so carrying on would replace the boot's first lines
-        // with its last ones - and the first lines are exactly what no photo
-        // has ever shown, because the panel scrolls them off the top.
+        // v13.63: overwrite, never stop. v13.44 broke out of the scan once the
+        // first thirty lines were in hand, which put the opening of the boot on
+        // the panel and left the panic - the only part that says why it ended -
+        // off it. A ring buffer that stops filling is not a ring.
         //
-        if (LineCount >= SEC_LOG_LINES) {
-          break;
+        if (mSecLogMarkCount < (UINTN)SEC_LOG_MARK_LINES) {
+          if (LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "initrd") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "initramfs") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "rootfs") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "unpack") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "Unpack") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "VFS") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "panic") ||
+              LineContains (mSecLogLines[LineCount % SEC_LOG_LINES], "A54X"))
+          {
+            CopyMem (
+              mSecLogMark[mSecLogMarkCount],
+              mSecLogLines[LineCount % SEC_LOG_LINES],
+              (UINTN)SEC_LOG_WIDTH
+              );
+            mSecLogMarkCount++;
+          }
         }
+
+        LineCount++;
       }
 
       Column = 0;
@@ -2759,7 +2809,7 @@ DumpSecLog (
   HasKernel = FALSE;
   Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
   for (LineNo = 0; LineNo < Shown; LineNo++) {
-    Slot = LineNo; // v13.44: the table keeps the head, so slots are in order
+    Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES; // v13.63: the ring keeps the tail
     HasInitOk = (BOOLEAN)(HasInitOk || LineContains (mSecLogLines[Slot], "A54X INIT-OK"));
     HasInit = (BOOLEAN)(HasInit || LineContains (mSecLogLines[Slot], "A54X INIT-"));
     HasPanic = (BOOLEAN)(HasPanic || LineContains (mSecLogLines[Slot], "Kernel panic"));
@@ -2840,25 +2890,70 @@ DumpSecLog (
 
   Scale = 3;
   Y = 370;
+  Bottom = (UINTN)Gop->Mode->Info->VerticalResolution;
+  Bottom = (Bottom > 400) ? (Bottom - 60) : 380;
+  Shown = MIN (LineCount, (UINTN)SEC_LOG_LINES);
   for (LineNo = 0; LineNo < Shown; LineNo++) {
-    Slot = LineNo; // v13.44: the table keeps the head, so slots are in order
+    if ((Y + 26) > Bottom) {
+      break;
+    }
+
+    Slot = ((LineCount - Shown) + LineNo) % SEC_LOG_LINES;
     PaintString (24, Y, Scale, mSecLogLines[Slot]);
     Y += (8 * Scale) + 8;
   }
 
- 
- //
- // v13.42: what the window literally holds, so a photo of a window that is
- // not 44-column text still reads as content instead of noise.
- //
- PaintString (24, 1200, 2, "STRINGS A=ascii U=utf16 @offset");
- Shown = MIN (mSecLogStringCount, (UINTN)SEC_LOG_STRINGS);
- Y = 1240;
- for (LineNo = 0; LineNo < Shown; LineNo++) {
- Slot = ((mSecLogStringCount - Shown) + LineNo) % SEC_LOG_STRINGS;
- PaintString (24, Y, 2, mSecLogStrings[Slot]);
- Y += 22;
- }
+  //
+  // v13.63: the lines that name the initramfs, wherever in the window they
+  // are. Above is the tail of the previous boot; the decision that tail came
+  // from is a hundred lines earlier and has never reached a photo.
+  //
+  Y += 8;
+  for (LineNo = 0; LineNo < mSecLogMarkCount; LineNo++) {
+    if ((Y + 26) > Bottom) {
+      break;
+    }
+
+    PaintString (24, Y, Scale, mSecLogMark[LineNo]);
+    Y += (8 * Scale) + 8;
+  }
+
+  //
+  // The firmware half of the same question: which address this boot published
+  // for the initramfs, how many bytes, and which guard failed if one did. Zero
+  // is the only value of INITRD STAT that can boot a rootfs.
+  //
+  Y += 10;
+  if ((Y + 130) <= Bottom) {
+    PaintString (24, Y, 2, "INITRD SRC");
+    PaintHex (24 + 13 * 16, Y, 2, mInitrdSrc, 9);
+    PaintString (24, Y + 22, 2, "INITRD PUB");
+    PaintHex (24 + 13 * 16, Y + 22, 2, mInitrdStart, 9);
+    PaintString (24, Y + 44, 2, "INITRD END");
+    PaintHex (24 + 13 * 16, Y + 44, 2, mInitrdEnd, 9);
+    PaintString (24, Y + 66, 2, "INITRD N");
+    PaintHex (24 + 13 * 16, Y + 66, 2, mInitrdSize, 6);
+    PaintString (24, Y + 88, 2, "INITRD STAT");
+    PaintHex (24 + 13 * 16, Y + 88, 2, mInitrdStatus, 2);
+    Y += 112;
+  }
+
+  //
+  // v13.42: what the window literally holds, so a photo of a window that is
+  // not 44-column text still reads as content instead of noise.
+  //
+  PaintString (24, Y + 8, 2, "STRINGS A=ascii U=utf16 @offset");
+  Shown = MIN (mSecLogStringCount, (UINTN)SEC_LOG_STRINGS);
+  Y += 44;
+  for (LineNo = 0; LineNo < Shown; LineNo++) {
+    if ((Y + 20) > Bottom) {
+      break;
+    }
+
+    Slot = ((mSecLogStringCount - Shown) + LineNo) % SEC_LOG_STRINGS;
+    PaintString (24, Y, 2, mSecLogStrings[Slot]);
+    Y += 22;
+  }
 
   //
  // v13.45: twenty seconds, not two minutes. Nothing on this screen changes
@@ -3662,7 +3757,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.62 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.63 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -3806,6 +3901,8 @@ A54xLinuxStart (
   UINT64                      InitrdStart;
   UINT64                      InitrdEnd;
   UINT32                      InitrdSize;
+  UINT64                      InitrdSrc;
+  UINT32                      InitrdStatus;
   EFI_STATUS                  FdtStatus;
   UINT64                      LiveFdtAddress;
   UINT64                      LiveFdtSize;
@@ -4067,7 +4164,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.62: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.63: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4078,7 +4175,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.62: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.63: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4089,7 +4186,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.62: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.63: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4103,7 +4200,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.62: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.63: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4119,7 +4216,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.62: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.63: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4127,7 +4224,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.62: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.63: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4144,13 +4241,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.62: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.63: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.62: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.63: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4164,7 +4261,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.62: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.63: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4200,7 +4297,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.62: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.63: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4218,7 +4315,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.62: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.63: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4301,28 +4398,79 @@ A54xLinuxStart (
   }
 
   //
-  // v13.40: hand the kernel an initramfs that can run /init. The image carries
-  // it inside its own PE tail at INITRD_RVA, with a 4-byte little-endian length
-  // stamp one page below the first byte of the slot (written by
-  // tools/linux-init/mkrootfs.py), so the length travels with the payload
-  // instead of being a build-time constant that can go stale. 2 MiB, because
-// v13.40 packs a BusyBox userland, not the 2 KiB reporter of v13.39. The slot
-// must sit
-  // above the DTB destination and inside the Reserved payload row, or the kernel
-  // would be pointed at memory either this driver or the kernel itself reuses.
+  // v13.40: the image carries its initramfs inside its own PE tail at
+  // INITRD_RVA, with a 4-byte little-endian length stamp one page below the
+  // first byte of the slot (written by tools/linux-init/mkrootfs.py), so the
+  // length travels with the payload instead of being a build-time constant
+  // that can go stale. 2 MiB, because v13.40 packs a BusyBox userland, not the
+  // 2 KiB reporter of v13.39. v13.63 keeps all of that and moves only the
+  // address the kernel is told about: the copy below is what ends up in
+  // /chosen, and it sits above the DTB destination and inside the Reserved
+  // payload row.
   //
-  InitrdSize  = *(UINT32 *)(UINTN)(mFdBase + (UINT64)FD_TO_INITRD_LEN);
-  InitrdStart = mFdBase + (UINT64)FD_TO_INITRD;
-  InitrdEnd   = InitrdStart + (UINT64)InitrdSize;
-  if ((InitrdSize > 0x100) &&
-      (InitrdSize <= (UINT32)INITRD_SLOT_SIZE) &&
-      (*(UINT16 *)(UINTN)InitrdStart == 0x8B1F) &&
-      (InitrdStart >= (PAYLOAD_WINDOW_DTB + (UINT64)DTB_SIZE)) &&
-      (InitrdEnd <= PAYLOAD_WINDOW_END))
-  {
+  // v13.63: hand the kernel a copy at a fixed address instead of a range
+  // derived from mFdBase. The source cannot move - it is inside the PE tail,
+  // so it sits wherever S-Boot loaded the image - but nothing the kernel is
+  // told now depends on that. v13.62's four tests were all comparisons against
+  // mFdBase, and the else-branch below is silent by construction: it clears
+  // /chosen and starts the kernel anyway, which then reports nothing but
+  // "Cannot open root device (null)". That is the shape of the v13.62 screen,
+  // so this build removes the dependence and, if a test still fails, says
+  // which one: the flags are painted on the PREV BOOT LOG screen and the boot
+  // holds eight white squares for fifteen seconds before carrying on.
+  //
+  // The length stamp one page below the slot (tools/linux-init/mkrootfs.py)
+  // and the gzip magic are still checked, and now checked twice: once at the
+  // source and once on the copy, because a destination that is wrong in a way
+  // nobody predicted looks exactly like a source that was never valid.
+  //
+  InitrdSize    = *(UINT32 *)(UINTN)(mFdBase + (UINT64)FD_TO_INITRD_LEN);
+  InitrdSrc     = mFdBase + (UINT64)FD_TO_INITRD;
+  InitrdStart   = PAYLOAD_WINDOW_INITRD;
+  InitrdEnd     = InitrdStart + (UINT64)InitrdSize;
+  InitrdStatus  = 0;
+  mInitrdSrc    = InitrdSrc;
+  mInitrdStart  = 0;
+  mInitrdEnd    = 0;
+  mInitrdSize   = (UINT64)InitrdSize;
+  mInitrdStatus = 0;
+  if (InitrdSize <= 0x100) {
+    InitrdStatus |= 0x01;            // no length stamp in the payload tail
+  }
+
+  if (InitrdSize > (UINT32)INITRD_SLOT_SIZE) {
+    InitrdStatus |= 0x02;            // larger than the slot the image carries
+  }
+
+  if (*(UINT16 *)(UINTN)InitrdSrc != 0x8B1F) {
+    InitrdStatus |= 0x04;            // no gzip magic where the slot starts
+  }
+
+  //
+  // The journal page is FD + FD_TO_JOURNAL and moves with the base, so it is
+  // the one bound left that is not a constant - it must stay above the copy
+  // or the next boot's record of this one is overwritten by an initramfs.
+  //
+  if (InitrdEnd > (mFdBase + (UINT64)FD_TO_JOURNAL)) {
+    InitrdStatus |= 0x08;            // the copy would land on the journal
+  }
+
+  if (InitrdStatus == 0) {
+    CopyOverlapSafe (
+      (VOID *)(UINTN)InitrdStart,
+      (VOID *)(UINTN)InitrdSrc,
+      (UINTN)InitrdSize
+      );
+    if (*(UINT16 *)(UINTN)InitrdStart != 0x8B1F) {
+      InitrdStatus |= 0x10;          // the copy did not land
+    }
+  }
+
+  if (InitrdStatus == 0) {
     Status = SetFdtInitrdRange ((VOID *)(UINTN)mDtbBase, InitrdStart, InitrdEnd);
     Print (
-           L"linux: initramfs [0x%lx,0x%lx) bytes=0x%x installed %r\r\n",
+           L"linux: initramfs src=0x%lx copy=[0x%lx,0x%lx) bytes=0x%x installed %r\r\n",
+           InitrdSrc,
            InitrdStart,
            InitrdEnd,
            (UINTN)InitrdSize,
@@ -4338,19 +4486,32 @@ A54xLinuxStart (
       HoldFor (15);
       goto Cleanup;
     }
+
+    mInitrdStart     = InitrdStart;
+    mInitrdEnd       = InitrdEnd;
     InitrdRangeValid = TRUE;
   } else {
     Print (
-           L"linux: no usable initramfs stamp at 0x%lx (size 0x%x) - clearing\r\n",
-           mFdBase + (UINT64)FD_TO_INITRD_LEN,
-           (UINTN)InitrdSize
+           L"linux: initramfs unusable src=0x%lx bytes=0x%x flags=0x%x - clearing\r\n",
+           InitrdSrc,
+           (UINTN)InitrdSize,
+           (UINTN)InitrdStatus
            );
+    mInitrdStatus = (UINT64)InitrdStatus;
+    //
+    // Eight squares for fifteen seconds. The kernel is still started, because
+    // a kernel panic is itself evidence for the next boot's log, but the boot
+    // no longer opens with a silent clear.
+    //
+    PaintSquares (8);
+    HoldFor (15);
     InitrdStart = 0;
     InitrdEnd   = 0;
     Status      = ClearFdtInitrdRange ((VOID *)(UINTN)mDtbBase);
     if (EFI_ERROR (Status)) {
       Print (L"linux: inherited initrd range not cleared %r\r\n", Status);
     }
+
     InitrdRangeValid = FALSE;
   }
 
@@ -4700,7 +4861,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.62");
+    PaintString (24, 60, 4, "A54XMAP v13.63");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4812,7 +4973,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.62 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.63 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
