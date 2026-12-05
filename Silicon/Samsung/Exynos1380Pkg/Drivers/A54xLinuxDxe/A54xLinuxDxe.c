@@ -166,6 +166,24 @@ numbers to the photo: a STAT of 0x00 beside GATE 0x0101 is the claim that the
 kernel read exactly the bytes the build wrote, and the boot after that one
 settles which side of the handoff was lying.
 
+v13.67 stops treating a checksum as a gate. v13.66's photo carries the token in
+the kernel's own last line - "Cannot open root device \"A54X?100000\"" - and that
+is STAT 0x10 beside GATE 0x0000: the source checksum did not match the build's
+word, so v13.66 never allocated a slot, never copied, cleared /chosen and
+started a kernel with no initramfs at all. A kernel with the wrong initramfs
+can say why it failed; a kernel with none says nothing, and the screen cannot
+show the 5.2 s where the decision was taken either way. So the copy and the
+/chosen range now happen whenever the archive is plausible - size, newc magic
+and stamp agree - and the source and copy checksums become two words in the
+root= token instead of two ways to abort the handoff. The destination is
+allocated rather than named: AllocateMaxAddress below 0xB0000000 as
+EfiLoaderData, the one type arm64's efi_init() keeps as memory, while the old
+constant 0x85100000 is both a /memreserve/ entry in the tree this image carries
+and the row S-Boot's ramdisk occupies - memblock owns it before
+reserve_initrd_mem() runs, and that function disables an initrd whose range it
+calls reserved. The patcher also wrote its six digits one character late, which
+is why v13.66's token reads A54X?100000 and not A54X100000.
+
 v13.66 moves the archive out of the kernel's way and gives the next photo the
 firmware's own answer. v13.65's claim holds on its side of the handoff - the
 copy is checksummed against the build's word three times, the last of those
@@ -646,14 +664,33 @@ STATIC_ASSERT (
 // single contiguous run, and no run spans a Reserved row - cannot be placed
 // across it.
 //
+// v13.67: the constant is kept because the row it names is still the row the
+// board documents - S-Boot's ramdisk at 0x85100000-0x87E7BFFF in /proc/iomem -
+// but it is no longer the destination. That row is also a /memreserve/ entry
+// in the tree this image carries, so memblock owns it before the kernel reads
+// /chosen, and reserve_initrd_mem() disables any initrd whose range memblock
+// already calls reserved. The destination is now whatever the firmware hands
+// out below INITRD_SLOT_CEILING as EfiLoaderData: ordinary System RAM for the
+// kernel, above every fixed row on this board, and taken before it is written.
+//
 #define INITRD_SLOT_BASE      ((UINT64)0x85100000)
+#define INITRD_SLOT_CEILING   ((UINT64)0xB0000000)
 STATIC_ASSERT (
   PAYLOAD_WINDOW_DTB + DTB_SIZE <= PAYLOAD_WINDOW_END,
   "the DTB copy must end inside the payload row"
   );
 STATIC_ASSERT (
-  (PAYLOAD_WINDOW_END + (UINT64)INITRD_SLOT_SIZE) <= INITRD_SLOT_BASE,
+  (PAYLOAD_WINDOW_END + (UINT64)INITRD_SLOT_SIZE) <= INITRD_SLOT_CEILING,
   "the initramfs slot must sit above the payload row"
+  );
+//
+// DRAM_END is defined further down the file, so the last bound is spelled
+// literally here: 0xB8000000 is the top of the second bank this board
+// describes, and its own STATIC_ASSERT on DRAM_END keeps the two in step.
+//
+STATIC_ASSERT (
+  INITRD_SLOT_CEILING <= (UINT64)0xB8000000,
+  "the initramfs slot must sit inside DRAM"
   );
 
 //
@@ -2388,6 +2425,16 @@ STATIC UINT64 mInitrdStatus;
 // that says the kernel read the bytes the build wrote.
 //
 STATIC UINT64 mInitrdCrc;
+//
+// v13.67: the two words the root token carries. mInitrdSrcCrc is the checksum
+// of the bytes at mFdBase + FD_TO_INITRD as this boot read them, mInitrdCopyCrc
+// the checksum of the copy that was published. The build's stamp is a third
+// number, so one photo of the kernel's last line now separates three things
+// that used to look identical: the payload changed before it was read, the copy
+// changed after it was written, and the published range was never the source.
+//
+STATIC UINT64 mInitrdSrcCrc;
+STATIC UINT64 mInitrdCopyCrc;
 STATIC UINT64 mInitrdGate;
 
 //
@@ -2493,8 +2540,10 @@ JournalStage (
   it panics - "VFS: Cannot open root device \"%s\" or %s: error %d" - and that
   line is inside the twenty-four rows the ram console keeps, so the number it
   carries outlives the boot in a photograph of the kernel's own last screen.
-  CmdLine is built with "root=A54X??????"; this replaces the six characters
-  after the tag with <INITRD STAT><INITRD GATE> in the spelling the panel uses,
+  CmdLine is built with "root=A54X??????-????????-????????"; this replaces
+  the six characters after the tag with <INITRD STAT><INITRD GATE> and the two
+  eight-digit groups after it with the source and copy checksums, in the
+  spelling the panel uses,
   so a boot that never reaches the firmware's verdict panel still reports what
   the firmware decided. name_to_dev_t() recognises none of it, which is what
   makes the token safe to place there: it resolves to no device, the boot ends
@@ -2535,10 +2584,37 @@ PatchRootMark (
       continue;
     }
 
+    //
+    // v13.67: TagLength counts the terminator, so the last character of the
+    // tag itself is at Index + TagLength - 2 and the first patchable character
+    // at Index + TagLength - 1. v13.66 wrote from Index + TagLength and left the
+    // first '?' of its own placeholder in the token, which is why its screen
+    // reads A54X?100000 rather than A54X100000 - the verdict was right, one
+    // character to the left of where the format said. The token below has two
+    // separators that are literal text, so the alignment has to be exact now.
+    //
     Mark = ((mInitrdStatus & 0xFFU) << 16) | (mInitrdGate & 0xFFFFU);
+
     for (Offset = 0; Offset < 6; Offset++) {
       Nibble = (UINTN)((Mark >> (20 - (Offset * 4))) & 0xFU);
-      CmdLine[Index + TagLength + Offset] =
+      CmdLine[Index + TagLength - 1 + Offset] =
+        (CHAR16)((Nibble < 10) ? (L'0' + Nibble) : (L'A' + (Nibble - 10)));
+    }
+
+    //
+    // v13.67: the firmware's two checksums follow the verdict, eight hex
+    // digits each, at the offsets the command line reserves for them
+    // (tag 0-9, verdict 10-15, dash 16, source 17-24, dash 25, copy 26-33).
+    // A boot that dies in mount_block_root() now leaves the numbers on the
+    // screen it dies on, so the next build does not have to guess what the
+    // firmware read.
+    //
+    for (Offset = 0; Offset < 8; Offset++) {
+      Nibble = (UINTN)((mInitrdSrcCrc >> (28 - (Offset * 4))) & 0xFU);
+      CmdLine[Index + TagLength - 1 + 7 + Offset] =
+        (CHAR16)((Nibble < 10) ? (L'0' + Nibble) : (L'A' + (Nibble - 10)));
+      Nibble = (UINTN)((mInitrdCopyCrc >> (28 - (Offset * 4))) & 0xFU);
+      CmdLine[Index + TagLength - 1 + 16 + Offset] =
         (CHAR16)((Nibble < 10) ? (L'0' + Nibble) : (L'A' + (Nibble - 10)));
     }
 
@@ -4013,7 +4089,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.66 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.67 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -4261,7 +4337,19 @@ A54xLinuxStart (
     // the kernel's last screen. name_to_dev_t() recognises none of it, which is
     // the point: it returns 0, and the message is printed either way.
     //
-    L"brd.rd_nr=1 root=A54X?????? "
+    // v13.67: two checksum words follow, so the same screen also carries the
+    // number the firmware computed over the source it read and the number it
+    // computed over the copy it published. saved_root_name is 64 bytes, the
+    // token is 34, and the dashes are literal here because PatchRootMark only
+    // rewrites the hex digits.
+    //
+    //
+    // Split so the source never contains a '?' pair followed by '-': that is
+    // a trigraph, and -Werror=trigraphs refuses it before the literal is even
+    // formed. Only the six-digit verdict group is followed by a quote, so the
+    // token needs three literals; they concatenate at compile time.
+    //
+    L"brd.rd_nr=1 root=A54X??????" L"-????????" L"-???????? "
   //
 
 // v13.54: carry the EFI memory map's shape in the command line. v13.52 asks
@@ -4454,7 +4542,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.66: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.67: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4465,7 +4553,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.66: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.67: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4476,7 +4564,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.66: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.67: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4490,7 +4578,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.66: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.67: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4506,7 +4594,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.66: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.67: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4514,7 +4602,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.66: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.67: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4531,13 +4619,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.66: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.67: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.66: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.67: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4551,7 +4639,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.66: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.67: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4587,7 +4675,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.66: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.67: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4605,7 +4693,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.66: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.67: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4717,16 +4805,19 @@ A54xLinuxStart (
   InitrdCrcStamp = *(UINT32 *)(UINTN)(mFdBase + (UINT64)FD_TO_INITRD_LEN + 4);
   InitrdTag      = *(UINT32 *)(UINTN)(mFdBase + (UINT64)FD_TO_INITRD_LEN + 8);
   InitrdSrc      = mFdBase + (UINT64)FD_TO_INITRD;
-  InitrdStart    = INITRD_SLOT_BASE;
-  InitrdEnd      = InitrdStart + (UINT64)InitrdSize;
+  InitrdStart    = 0;
+  InitrdEnd      = 0;
   InitrdStatus   = 0;
   InitrdCrc      = 0;
+  InitrdSlot     = 0;
   mInitrdSrc     = InitrdSrc;
   mInitrdStart   = 0;
   mInitrdEnd     = 0;
   mInitrdSize    = (UINT64)InitrdSize;
   mInitrdStatus  = 0;
   mInitrdCrc     = (UINT64)InitrdCrcStamp;
+  mInitrdSrcCrc  = 0;
+  mInitrdCopyCrc = 0;
   mInitrdGate    = 0;
   if (InitrdSize <= 0x100) {
     InitrdStatus |= 0x01;            // no length stamp in the payload tail
@@ -4755,24 +4846,25 @@ A54xLinuxStart (
   }
 
   //
-  // v13.64: v13.63 tested the copy against FD + FD_TO_JOURNAL, a bound derived
-  // from mFdBase - the one address in this block that S-Boot chooses. A base
-  // low enough to put the journal page under the copy therefore failed the
-  // handoff and cleared /chosen, and a cleared range is indistinguishable from
-  // an initramfs that was never shipped. The bound that decides whether the
-  // kernel can read the copy is the slot the build picked, and that one is a
-  // constant.
+  // v13.64 tested the copy against FD + FD_TO_JOURNAL, a bound derived from
+  // mFdBase - the one address in this block that S-Boot chooses. v13.67 has no
+  // bound to test here any more: the destination is whatever the allocator
+  // hands out, and 0x08 now means that the firmware had no slot to give (see
+  // the allocation below) rather than that a constant was too close.
   //
-  if (InitrdEnd > (INITRD_SLOT_BASE + (UINT64)INITRD_SLOT_SIZE)) {
-    InitrdStatus |= 0x08;            // the copy would leave its slot
-  }
 
   //
-  // v13.65: checksum the source against the build's own word first, because
-  // the copy is only worth checking if there is something correct to copy.
+  // v13.65: checksum the source against the build's own word.
   // CalculateCrc32 is the boot services CRC-32 - the same reflected 0x04C11DB7
   // arithmetic zlib calls crc32() - so the build computes the word the
   // firmware will and the two cannot drift apart in a table of their own.
+  //
+  // v13.67: this word is recorded, not obeyed. v13.66 made it the condition
+  // for copying at all, so one unexplained mismatch removed the initramfs from
+  // the boot - the one outcome that cannot succeed and cannot say why. The
+  // bytes are copied and published whatever it says; 0x10 only reports that
+  // the source was not the build's, and the token carries the value so the
+  // kernel's own panic screen names it.
   //
   if (InitrdStatus == 0) {
     Status = gBS->CalculateCrc32 (
@@ -4780,42 +4872,66 @@ A54xLinuxStart (
                     (UINTN)InitrdSize,
                     &InitrdCrc
                     );
-    mInitrdCrc = (UINT64)InitrdCrc;
+    mInitrdSrcCrc = (UINT64)InitrdCrc;
     if (EFI_ERROR (Status) || (InitrdCrc != InitrdCrcStamp)) {
       InitrdStatus |= 0x10;          // the payload is not what the build wrote
     }
   }
 
   //
-  // v13.66: take the slot before writing to it. Every allocation this boot
-  // still makes - the 38.3 MiB decompression buffer, LoadImage's 41 MiB image,
-  // the EFI stub's relocation buffer if the image has to move - is one
-  // contiguous run, and a run cannot span a Reserved row. Without this the
-  // destination is ordinary DRAM and the allocator may put the kernel's own
-  // image over the archive after the copy and before populate_rootfs(), which
-  // is the only window v13.63 to v13.65 left unpinned. The pages are reserved
-  // rather than LoaderData because the kernel has to keep them out of its own
-  // allocator too: memblock reserves the /chosen range as well, but only after
-  // efi_init() has read this map.
+  // v13.67: the destination is allocated, not named, and it is LoaderData.
   //
-  if (InitrdStatus == 0) {
-    InitrdSlot = (EFI_PHYSICAL_ADDRESS)INITRD_SLOT_BASE;
+  // Two things were wrong with the constant. The row it named is S-Boot's own
+  // ramdisk (0x85100000-0x87E7BFFF) and the same row is a /memreserve/ entry
+  // in the tree this image carries, so memblock already owns it before
+  // reserve_initrd_mem() runs - and that function disables any initrd whose
+  // range memblock calls reserved, prints one line at 5 s and leaves the boot
+  // with no root. And EfiReservedMemoryType is the one type that guarantees the
+  // kernel will never treat the pages as memory: arm64's efi_init() only
+  // reserves ACPI-reclaim under that map, but a Reserved descriptor is not
+  // added to memblock at all, so the range fails the is-region-memory test
+  // first. EfiLoaderData is ordinary System RAM to the kernel, which is what an
+  // initrd has to be.
+  //
+  // AllocateMaxAddress keeps the copy high: above the 22 MiB payload row, above
+  // the 38.3 MiB decompression destination and above every fixed row this
+  // board documents, but still below DRAM_END and inside the 32-bit range the
+  // /chosen cells can carry. The allocation also pins the pages, so the
+  // decompression buffer, LoadImage's 41 MiB image and the EFI stub's
+  // relocation buffer cannot be placed across them.
+  //
+  if ((InitrdStatus & 0xCFU) == 0) {
+    InitrdSlot = (EFI_PHYSICAL_ADDRESS)INITRD_SLOT_CEILING;
     Status     = gBS->AllocatePages (
-                             AllocateAddress,
-                             EfiReservedMemoryType,
+                             AllocateMaxAddress,
+                             EfiLoaderData,
                              EFI_SIZE_TO_PAGES ((UINTN)INITRD_SLOT_SIZE),
                              &InitrdSlot
                              );
+    if (EFI_ERROR (Status)) {
+      InitrdSlot = 0;
+      Status     = gBS->AllocatePages (
+                               AllocateAnyPages,
+                               EfiLoaderData,
+                               EFI_SIZE_TO_PAGES ((UINTN)INITRD_SLOT_SIZE),
+                               &InitrdSlot
+                               );
+    }
+
+    if (EFI_ERROR (Status) ||
+        (InitrdSlot == 0) ||
+        (InitrdSlot < PAYLOAD_WINDOW_END) ||
+        ((InitrdSlot + (UINT64)INITRD_SLOT_SIZE) > (UINT64)DRAM_END))
+    {
+      mInitrdGate |= 0x08;           // no slot the firmware could give
+      InitrdSlot   = 0;
+    }
+
     Print (
-           L"linux: initrd slot 0x%lx reserved %r\r\n",
+           L"linux: initrd slot 0x%lx allocated %r\r\n",
            (UINTN)InitrdSlot,
            Status
            );
-    if (EFI_ERROR (Status) ||
-        (InitrdSlot != (EFI_PHYSICAL_ADDRESS)INITRD_SLOT_BASE))
-    {
-      mInitrdGate |= 0x08;           // the slot was not the firmware's to take
-    }
   }
 
   //
@@ -4825,34 +4941,48 @@ A54xLinuxStart (
   // StartImage checks the copy once more, after every allocation this boot is
   // going to make has been made.
   //
-  if (InitrdStatus == 0) {
-    CopyOverlapSafe (
-      (VOID *)(UINTN)InitrdStart,
-      (VOID *)(UINTN)InitrdSrc,
-      (UINTN)InitrdSize
-      );
-    Crc    = 0;
-    Status = gBS->CalculateCrc32 (
-                    (VOID *)(UINTN)InitrdStart,
-                    (UINTN)InitrdSize,
-                    &Crc
-                    );
-    InitrdCrc  = Crc;
-    mInitrdCrc = (UINT64)InitrdCrc;
-    if (EFI_ERROR (Status) || (Crc != InitrdCrcStamp)) {
-      InitrdStatus |= 0x40;          // the copy is not the source
-    }
-  }
+  if ((InitrdStatus & 0x87U) == 0) {
+    if (InitrdSlot != 0) {
+      CopyOverlapSafe (
+        (VOID *)(UINTN)InitrdSlot,
+        (VOID *)(UINTN)InitrdSrc,
+        (UINTN)InitrdSize
+        );
+      Crc    = 0;
+      Status = gBS->CalculateCrc32 (
+                      (VOID *)(UINTN)InitrdSlot,
+                      (UINTN)InitrdSize,
+                      &Crc
+                      );
+      mInitrdCopyCrc = (UINT64)Crc;
+      if (EFI_ERROR (Status) || (Crc != InitrdCrcStamp)) {
+        InitrdStatus |= 0x40;        // the copy is not the source
+      }
 
-  if (InitrdStatus == 0) {
+      InitrdCrc   = Crc;
+      InitrdStart = (UINT64)InitrdSlot;
+      InitrdEnd   = InitrdStart + (UINT64)InitrdSize;
+    } else {
+      //
+      // No slot: publish the source. Its bytes are the build's until the
+      // kernel's own decompression runs, and the kernel reads the initramfs
+      // after that - so this is a last resort, not a destination. It is still
+      // better than a cleared /chosen, which is certainly empty.
+      //
+      InitrdStart = InitrdSrc;
+      InitrdEnd   = InitrdSrc + (UINT64)InitrdSize;
+    }
+
     Status = SetFdtInitrdRange ((VOID *)(UINTN)mDtbBase, InitrdStart, InitrdEnd);
     Print (
-           L"linux: initramfs src=0x%lx copy=[0x%lx,0x%lx) bytes=0x%x crc=0x%x installed %r\r\n",
+           L"linux: initramfs src=0x%lx src-crc=0x%x want=0x%x copy=[0x%lx,0x%lx) copy-crc=0x%x flags=0x%x installed %r\r\n",
            InitrdSrc,
+           (UINTN)mInitrdSrcCrc,
+           (UINTN)InitrdCrcStamp,
            InitrdStart,
            InitrdEnd,
-           (UINTN)InitrdSize,
-           (UINTN)InitrdCrc,
+           (UINTN)mInitrdCopyCrc,
+           (UINTN)InitrdStatus,
            Status
            );
     if (EFI_ERROR (Status)) {
@@ -4869,11 +4999,10 @@ A54xLinuxStart (
     mInitrdStart     = InitrdStart;
     mInitrdEnd       = InitrdEnd;
     //
-    // v13.66: the journal-collision row is gone with the destination it
-    // described. The journal page is mFdBase + 0x236F000, i.e. 0x824D8000 for
-    // the lowest base this image can have, and the copy now starts at
-    // 0x85100000 - 46 MiB above it - so the two cannot meet on any flash that
-    // can load this payload.
+    // v13.67: the journal-collision row is gone with the constant it
+    // described. The journal page is mFdBase + 0x236F000 and the slot is handed
+    // out below 0xB0000000, above the whole payload row, so the two cannot meet
+    // on any flash that can load this payload.
     //
     InitrdRangeValid = TRUE;
   } else {
@@ -4885,7 +5014,6 @@ A54xLinuxStart (
            (UINTN)InitrdCrcStamp,
            (UINTN)InitrdStatus
            );
-    mInitrdStatus = (UINT64)InitrdStatus;
     //
     // Eight squares for fifteen seconds. The kernel is still started, because
     // a kernel panic is itself evidence for the next boot's log, but the boot
@@ -4902,6 +5030,13 @@ A54xLinuxStart (
 
     InitrdRangeValid = FALSE;
   }
+
+  //
+  // v13.67: the verdict travels whatever the branch above took. v13.66 recorded
+  // it only on the failing path, so a boot that published a range said 000000 -
+  // the same token a boot that never looked would have said.
+  //
+  mInitrdStatus = (UINT64)InitrdStatus;
 
   // The colour ladder from the header comment: each fill is the status the
   // photo carries, because the console at EndOfDxe is the dummy console.
@@ -5249,7 +5384,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.66");
+    PaintString (24, 60, 4, "A54XMAP v13.67");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -5420,7 +5555,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.66 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.67 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
