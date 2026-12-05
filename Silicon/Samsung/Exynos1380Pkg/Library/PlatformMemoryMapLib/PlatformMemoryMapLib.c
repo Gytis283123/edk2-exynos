@@ -211,6 +211,36 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"HLOS 3c",         0xFEF80000, 0x01060000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"log_itmon",       0xFFFE0000, 0x00020000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 
+//------------------- High DRAM: 34..40 GiB --------------------- */
+//
+// v13.60: the phone has two banks, not one. /proc/iomem from a stock boot
+// says "880000000-9ffffffff : System RAM" - one contiguous 6 GiB bank from
+// 34 to 40 GiB - and S-Boot's own device tree describes it as three /memory
+// nodes at 34, 36 and 38 GiB. Every map before this one published the low
+// 2 GiB only, so the kernel ran on 1.9 GiB of an 8 GiB phone and the six
+// reserved windows that live up there (el2_earlymem at 39.98 GiB, cp_rmem,
+// cp_rmem1, mfc_fw_rmem, log_itmon_history, sec_rdx_bootdev at 34..35.5
+// GiB) named memory the platform could not reach.
+//
+// What that produced is on the last four screens: v13.45..v13.59 all faulted
+// at __va(0x9FEC00298) - 39.98 GiB, inside this bank - a page the kernel had
+// been handed whose direct-map alias did not exist. Publishing the bank is
+// what removes that class of fault, because map_mem() maps every descriptor
+// that arrives as memory, so every page memblock can hand out, the top of
+// the bank included, has a linear alias when the kernel touches it.
+//
+// Conv, deliberately, and not Reserv: a descriptor that is reserved but
+// still carries EFI_MEMORY_WB is memory to the kernel (is_memory() true) and
+// not usable memory (is_usable_memory() false), so it is reserved and marked
+// MEMBLOCK_NOMAP - kept out of the direct map while the region is still
+// described as RAM. That is the exact shape of this fault, and v13.56
+// already had to turn this map's reserved windows into Conventional for it.
+// The windows that must not be touched are reserved by the device tree that
+// ships in the payload, which the kernel honours on its own.
+    {"HLOS 4a",         0x880000000, 0x80000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 4b",         0x900000000, 0x80000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS 4c",         0x980000000, 0x80000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+
 //------------------- Terminator for MMU ---------------------
 {"Terminator", 0, 0, 0, 0, 0, 0, 0}};
 

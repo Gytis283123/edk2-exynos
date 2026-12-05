@@ -24,6 +24,26 @@
   Nothing is read from storage: the blobs live in the image's zero
   padding, so the ESP/disk question does not gate this experiment.
 
+v13.60 hands the kernel the memory the phone actually has. Fifteen builds
+stopped at the same address - __va(0x9FEC00298), 39.98 GiB, the base of
+el2_earlymem and the top of DRAM free memory - read through a linear map that
+ends at 4 GiB, so the read is a level 1 translation fault with pgd=0. Every
+explanation of that fault needed one thing to be true: a page the kernel owns
+in a bank the platform never publishes. So this build publishes it. A stock
+boot's /proc/iomem says the second bank is "880000000-9ffffffff : System RAM",
+one contiguous 6 GiB from 34 to 40 GiB, and S-Boot's device tree describes it
+as three /memory nodes at 34, 36 and 38 GiB. PlatformMemoryMapLib now carries
+all three as Conventional write-back memory: the kernel runs on 8 GiB instead
+of 1.9 GiB, and map_mem() puts the whole bank in the direct map, so every page
+its allocator can be handed has an alias - the top of the bank included. What
+keeps the modem, the log ring and EL2 out of that allocator is the tree's job,
+and the tree is S-Boot's own again, byte for byte: the six high windows v13.59
+cut out (el2_earlymem, cp_rmem, cp_rmem1, mfc_fw_rmem, log_itmon_history,
+sec_rdx_bootdev) are memory that exists now, and the kernel reserves them on
+its own. mem=39G goes for the reason it was added: it truncates the bank this
+build publishes. The panel census should read RSV n=36 hi=6 end=40960M
+instead of v13.59's n=30 hi=0 end=4096M.
+
 v13.58 asks the other seven cores a question. The device tree this driver
 already hands the kernel is the platform's own declaration of them: eight
 /cpus nodes (four ananke, four hercules, enable-method psci), a /psci node
@@ -62,22 +82,21 @@ arrives as Conventional Memory (and is then freed into the buddy allocator
 from a range the cap already unmapped) or as something else entirely. panic=0
 stays, so the dump and the fault both stay on screen.
 
-v13.59 removes what v13.46 named and no later build took out. __va(0x9FEC00298)
-is el2_earlymem: the tree declares it <0x9 0xfec00000 0x1400000>, 20 MiB at
-40 GiB, and 40 GiB is far above the last byte the platform publishes, so the
-linear map has no PGD slot for it and the first touch there is a level 1
-translation fault with pgd=0 - which is what the screen shows. reserved-memory
-is #address-cells 2, #size-cells 1, and five more children reach above 4 GiB
-the same way: cp_rmem, cp_rmem1, mfc_fw_rmem, log_itmon_history and
-sec_rdx_bootdev all sit between 34 and 35.5 GiB. That high DRAM is real, but
-nothing publishes it, so a kernel handed those windows can only reserve memory
-it is unable to touch. This build ships a tree with all six subtrees cut out -
-byte for byte otherwise, the freed space left as FDT_NOP so every offset stays
-where it was - and paints the census of what survives: RSV n=30 hi=0
-end=4096M, where n counts the children, hi the ones whose reg leaves
+v13.59 cut the tree down; v13.60 puts it back. __va(0x9FEC00298) is
+el2_earlymem: the tree declares it <0x9 0xfec00000 0x1400000>, 20 MiB at
+40 GiB, and no map before v13.60 published a byte above 4 GiB, so the linear
+map had no PGD slot for it and the first touch there is a level 1 translation
+fault with pgd=0 - which is what the screen shows. reserved-memory is
+#address-cells 2, #size-cells 1, and five more children reach above 4 GiB the
+same way: cp_rmem, cp_rmem1, mfc_fw_rmem, log_itmon_history and
+sec_rdx_bootdev all sit between 34 and 35.5 GiB. v13.59 answered by cutting
+all six subtrees out of the tree, byte for byte otherwise, the freed space
+left as FDT_NOP so every offset stayed where it was - and the fault did not
+move, because what a tree says about memory the map does not cover was never
+the whole story. v13.60 publishes the bank, so the tree can name it: the
+shipped blob is S-Boot's own again and the census it feeds reads RSV n=36
+hi=6 end=40960M, where n counts the children, hi the ones whose reg leaves
 [0x80000000,0x100000000), and end the highest end declared at all, in MiB.
-Reaching that 6 GiB is a separate job: it needs the bank in the EFI map first,
-because the kernel believes the map and not the tree.
 
 v13.49 stops the storm so the first fault can be read. oops=panic goes (a
 correctable Oops no longer becomes a restart), panic=0 stops the automatic
@@ -546,16 +565,18 @@ STATIC UINT64  mA54xMapAboveBytes;
 STATIC BOOLEAN mA54xMapValid;
 
 //
-// v13.59: the census of /reserved-memory that the same panel prints. The tree
-// this board starts from names six windows at or above the last byte the
-// platform publishes - el2_earlymem is <0x9 0xfec00000 0x1400000>, which is
-// 20 MiB at 40 GiB - and anything that dereferences such a base through the
-// linear map faults there, because no PGD slot can exist for a physical
-// address the map never covered. v13.46 and v13.58 both stopped at exactly
-// __va(0x9FEC00298): a level 1 translation fault with pgd=0 at PGD index 37.
-// The build now ships a tree with those six subtrees removed; these three
-// numbers are how one photo shows the tree the kernel receives names nothing
-// it cannot reach.
+// v13.60: the census of /reserved-memory that the same panel prints. v13.59
+// shipped a tree with the six high windows cut out, because the map published
+// no DRAM above 4 GiB and a window whose base the linear map cannot reach is
+// only address arithmetic - v13.46 and v13.58 both stopped at exactly
+// __va(0x9FEC00298), el2_earlymem, a level 1 translation fault with pgd=0.
+// v13.60 publishes the bank instead, so the tree keeps S-Boot's own copy of
+// those windows - they are memory that exists now, and the kernel reserving
+// them is what keeps the modem, the log and EL2 out of the allocator. These
+// three numbers are how one photo shows which tree the kernel was handed:
+// n counts the children, hi the ones whose reg leaves [0x80000000,
+// 0x100000000), end the highest end declared at all, in MiB. S-Boot's tree
+// reads RSV n=36 hi=6 end=40960M; anything else is not that tree.
 //
 STATIC UINTN   mA54xRsvNodes;
 STATIC UINTN   mA54xRsvOutside;
@@ -3456,11 +3477,12 @@ A54xPsciProbe (
 
   The kernel reserves every child before it probes anything, and a driver that
   matches one of them dereferences the base it declared. A base above the top
-  of DRAM has no linear-map entry, so the first touch is fatal: v13.58's screen
-  is __va(0x9FEC00298) - el2_earlymem, declared <0x9 0xfec00000 0x1400000>,
-  which is 20 MiB at 40 GiB - reported as a level 1 translation fault with
-  pgd=0 at PGD index 37. The removed subtrees are gone from the shipped tree;
-  this census is what a photograph of the panel proves about that claim.
+  of DRAM has no linear-map entry, and that is what v13.58's screen shows:
+  __va(0x9FEC00298) - el2_earlymem, declared <0x9 0xfec00000 0x1400000>, 20
+  MiB at 40 GiB - as a level 1 translation fault with pgd=0 at PGD index 37.
+  v13.60 publishes the bank that window sits in, so the shipped tree is
+  S-Boot's own, windows and all, and the census has to show it: n=36, hi=6,
+  end=40960M. A photo of the panel proves which tree the kernel received.
 **/
 STATIC
 VOID
@@ -3596,7 +3618,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.59 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.60 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -3760,6 +3782,24 @@ A54xLinuxStart (
   EFI_EVENT                   ExitBootServicesFailedEvent;
   VOID                       *PreviousFdtTable;
   BOOLEAN                     PreviousFdtTablePresent;
+  // v13.60: the map publishes the phone's second bank, so the cap goes.
+  // Every build from v13.45 to v13.59 stopped at __va(0x9FEC00298): the top
+  // of DRAM free memory - 39.98 GiB, the base of el2_earlymem - read through
+  // a linear map that ends at 4 GiB, so the read is a level 1 translation
+  // fault with pgd=0. v13.47 answered it with mem=39G, which removes the top
+  // GiB from memblock and from the linear map together: the invariant held on
+  // paper ("nothing can be allocated there and nothing can be unmapped
+  // there"), and the fault kept happening anyway, at the same address, which
+  // says the page did not come from the region the cap deletes. Guessing at
+  // the cap has cost fifteen builds. The bank itself is the thing that was
+  // wrong: it is real memory that this map never published, and a kernel
+  // whose allocator has pages there must be able to reach them through the
+  // direct map. This build publishes all 6 GiB as Conventional write-back
+  // memory (PlatformMemoryMapLib), so map_mem() maps the whole bank and every
+  // page the kernel can be handed has an alias. mem= is no longer a lever for
+  // this: it only truncates a mapping that is now correct, and any value
+  // below 40 GiB cuts into the bank.
+  //
   // v13.57: the memblock dump has done its job and leaves the command line.
   // v13.56's boot is on the panel past efi_init(): the recording shows
   // paging_init() walking the linear map, early_pgtable_alloc() calling
@@ -3779,7 +3819,7 @@ A54xLinuxStart (
   // EFI stub reads it as u16 and converts it to the Linux command line; a
   // CHAR8 buffer is interpreted as pairs of bytes and produces garbage.
   CHAR16                      CmdLine[640] =
-    L"console=ram loglevel=7 ignore_loglevel panic=0 mem=39G nokaslr "
+    L"console=ram loglevel=7 ignore_loglevel panic=0 nokaslr "
  L"arm64.nomte arm64.nopauth kasan=off swiotlb=noforce "
     L"clocksource=arch_sys_counter consoleblank=0 exynos-drm.no_display=1 earlycon=efifb keep_bootcon "
     // Without these S-Boot's own log-buffer hint never reaches the kernel, so
@@ -3977,7 +4017,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.59: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.60: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -3988,7 +4028,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.59: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.60: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -3999,7 +4039,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.59: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.60: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4013,7 +4053,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.59: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.60: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4029,7 +4069,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.59: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.60: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4037,7 +4077,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.59: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.60: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4054,13 +4094,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.59: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.60: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.59: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.60: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4074,7 +4114,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.59: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.60: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4110,7 +4150,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.59: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.60: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4128,7 +4168,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.59: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.60: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -4610,7 +4650,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.59");
+    PaintString (24, 60, 4, "A54XMAP v13.60");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -4652,10 +4692,11 @@ A54xLinuxStart (
     PaintString (24, 390, 2, Line);
 
     //
-    // v13.59: the reserved-memory census, in the gap the map block leaves
-    // above the CPU table. hi=0 is the claim that nothing the tree reserves
-    // lies outside the published DRAM, and end= is the highest end the tree
-    // declares at all, in MiB.
+    // v13.60: the reserved-memory census, in the gap the map block leaves
+    // above the CPU table. hi=6 and end=40960M are the claim that this boot
+    // hands the kernel S-Boot's own tree, whose six high windows sit in the
+    // bank this build just published; v13.59's cut-down tree read hi=0 and
+    // end=4096M. n counts the children, hi the ones outside the low 4 GiB.
     //
     A54xRsvCensus ((CONST VOID *)(UINTN)mDtbBase);
     LineLen  = AppendText (Line, sizeof (Line), "RSV n=");
@@ -4721,7 +4762,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.59 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.60 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
