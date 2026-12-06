@@ -8,9 +8,9 @@
   cannot be typed into. Rather than wait for a human, this driver performs
   the next experiment on its own once DXE is finished:
 
-    1. unpacks the Tiano-compressed stock kernel Image that
-       tools/make-pe-wrap.py embedded at RVA 0x01090000 (16.3 MiB instead
-       of 38.3 MiB, so the whole payload stays below the RVA 0x02100000 the
+    1. unpacks the Tiano-compressed kernel Image that
+       tools/make-pe-wrap.py embedded at RVA 0x01090000 (15.4 MiB instead
+       of 31 MiB, so the whole payload stays below the RVA 0x02100000 the
        BootShim is copied to),
     2. installs the Samsung device tree (RVA 0x02110000) as the FDT
        configuration table b1b621d5-f19c-41a5-830b-d9152c69aae0, which is
@@ -183,6 +183,22 @@ and the row S-Boot's ramdisk occupies - memblock owns it before
 reserve_initrd_mem() runs, and that function disables an initrd whose range it
 calls reserved. The patcher also wrote its six digits one character late, which
 is why v13.66's token reads A54X?100000 and not A54X100000.
+
+v13.69 makes user space own the panel. v13.68's photo is the proof of the
+handoff: "A54X INIT-0 pid 1 running" on the efifb boot console is PID 1
+printing, so the archive unpacked, /init executed and DEFEX was disarmed by
+androidboot.verifiedbootstate=orange. What the panel still shows is the kernel
+console, because that is the only writer this port has: no DRM, no fbdev, no
+VT, nothing binds the S5E8835 panel. The firmware is the last owner of the
+pixels and ExitBootServices takes its GOP away, so this build carries the
+geometry across on the command line (a54xfb=base,w,h,stride,format, appended
+after a54xmap= in the same 640-character buffer) and ships a freestanding
+aarch64 binary, /fbtext, in the initramfs. It reads /proc/cmdline, maps the
+framebuffer through /dev/mem and paints a status screen from procfs: kernel,
+model, cpu, memory, block devices, mounts, uptime and the user-land log. The
+device nodes gain dev/mem (1:1), and /init silences printk (echo 1 >
+/proc/sys/kernel/printk) before it starts /fbtext, so no console write can
+paint over the frame the user space process drew.
 
 v13.68 boots the kernel into user space. v13.67's photo carries the whole
 handoff at last, and the last line before the panic is not a VFS panic: there
@@ -539,11 +555,11 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 
 // v13.27: physical = PAYLOAD_BASE + RVA, and PAYLOAD_BASE is a MEASURED
 // value now - 0x80158000, from the v13.25 readout (see the file header).
-//   ESP header         RVA 0x00711000 -> 0x80869000  (0x43F000 bytes)
-//   compressed kernel  RVA 0x01090000 -> 0x811E8000  (0x1057968 bytes)
+//   ESP header         RVA 0x00711000 -> 0x80869000  (0x43EE00 bytes)
+//   compressed kernel  RVA 0x01090000 -> 0x811E8000  (0x0EAE508 bytes)
 //   device tree        RVA 0x02110000 -> 0x82268000  (0x6C13C bytes)
 // The image ends at 0x82318000 and the memory map reserves
-// 0x81140000..0x82340000 for those two payloads. The macros below are what
+// 0x81000000..0x82600000 for the two payload copies (v13.69). The macros below are what
 // this build EXPECTS; A54xLinuxStart derives the same three addresses from
 // DRAM and holds the boot if they disagree with them.
 //
@@ -558,7 +574,17 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 #define ESP_RVA              (0x00711000U)
 #define KERNEL_RVA           (0x01090000U)
 #define DTB_RVA              (0x02110000U)
-#define KERNEL_PACKED_SIZE   (0x01057968U)
+//
+// v13.69: this is no longer the stock GKI blob. The stock kernel cannot hand
+// the panel to user space at all - no /dev/mem, no /dev/fb0, no devtmpfs and
+// no VT in its defconfig, and MODVERSIONS+CFI+LTO keep out-of-tree modules
+// out - so the payload now carries a kernel built from the product tree
+// (s5e8835-a54xnaxx_defconfig + DEVMEM, DEVTMPFS, VT, FB_SIMPLE, SYSFB_SIMPLEFB
+// and FRAMEBUFFER_CONSOLE). 32,373,248 bytes of Image compress to 15,394,056
+// (0xEAE508) with TianoCompress -e, 1.8 MiB inside the 0x1080000 gap the DTB
+// destination leaves at 0x82200000.
+//
+#define KERNEL_PACKED_SIZE   (0x00EAE508U)
 //
 // v13.61: S-Boot's own total, 442684 bytes. v13.51 cut the packaged tree to
 // the four banks below 4 GiB and this constant went with it (0x6C064); v13.60
@@ -590,6 +616,9 @@ Copyright (c) 2024, Galaxy A54 5G (SM-A546B) port contributors.
 // at 0x8226C13C as well, i.e. past PAYLOAD_WINDOW_END. Putting it on the next
 // 2 MiB boundary above the kernel leaves a 0xA8698-byte gap and keeps both
 // copies inside the row, which is now a build-time requirement:
+//
+// v13.69: the rebuilt kernel is 0xEAE508 packed, so the extent is now
+// 0x81000000..0x820EA508 and the gap above it is 0x115AF8.
 //
 #define PAYLOAD_WINDOW_DTB   ((UINT64)0x82200000)
 STATIC_ASSERT (
@@ -2650,6 +2679,19 @@ PatchRootMark (
 }
 
 STATIC
+VOID
+AppendTag (
+  IN OUT CHAR16 *Buffer,
+  IN OUT UINTN *Used,
+  IN CONST CHAR16 *Text
+  )
+{
+  while (*Text != 0) {
+    Buffer[(*Used)++] = *Text++;
+  }
+}
+
+STATIC
 UINTN
 AppendText (
   OUT CHAR8 *Buffer,
@@ -4116,7 +4158,7 @@ A54xCpuPaint (
 
   PaintBand (0x00, 0x20, 0x40, A54X_CPU_PANEL_TOP, A54X_CPU_PANEL_HEIGHT);
 
-  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.68 DT ");
+  Len  = AppendText (Line, sizeof (Line), "CPU MHZ v13.69 DT ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuCount);
   Len += AppendText (Line + Len, sizeof (Line) - Len, " A55 ");
   Len += AppendNumber (Line + Len, sizeof (Line) - Len, mA54xCpuLittle);
@@ -4378,7 +4420,7 @@ A54xLinuxStart (
     //
     L"brd.rd_nr=1 root=A54X??????" L"-????????" L"-???????? "
     //
-    // v13.68: DEFEX reads exactly one switch, and it is not a flag this
+    // v13.69: DEFEX reads exactly one switch, and it is not a flag this
     // firmware can set any other way. security/samsung/defex_lsm/core/
     // defex_lsm.c registers __setup("androidboot.verifiedbootstate=",
     // verifiedboot_state_setup), and that function is the only writer of
@@ -4524,8 +4566,8 @@ A54xLinuxStart (
   // the boot is finally allowed to run past the point the panel could never
   // describe:
   //
-  //   0x811E8000  stock Image, Tiano-compressed   (0x1057968 B, Reserved row)
-  //   0x82268000  sboot device tree               (0x0006C13C B, Reserved row)
+  //   0x81000000  kernel Image, Tiano-compressed  (0x0EAE508 B, Reserved row)
+  //   0x82200000  sboot device tree               (0x0006C13C B, Reserved row)
   //   heap B      decompressed Image (38316544 B) and LoadImage's own
   //               40894464-byte copy of it
   //
@@ -4586,7 +4628,7 @@ A54xLinuxStart (
   Found  = 0;
   if (IsA54xFirmwareVolume (FdWord)) {
     Found = FdWord;
-    Print (L"A54xLinuxDxe v13.68: shim word 0x%lx verifies signature+length\r\n",
+    Print (L"A54xLinuxDxe v13.69: shim word 0x%lx verifies signature+length\r\n",
            (UINTN)Found);
   } else {
     //
@@ -4597,7 +4639,7 @@ A54xLinuxStart (
     // no such bound and reads only pages the firmware already owns.
     //
     Print (
-           L"A54xLinuxDxe v13.68: shim word 0x%lx rejected - walking the memory map\r\n",
+           L"A54xLinuxDxe v13.69: shim word 0x%lx rejected - walking the memory map\r\n",
            (UINTN)FdWord
            );
     Found = FindFirmwareVolume ();
@@ -4608,7 +4650,7 @@ A54xLinuxStart (
       // silent "no MZ" return, which looks the same as a build that never
       // ran. Stop, and say so in the only channel that reaches the panel.
       //
-      Print (L"A54xLinuxDxe v13.68: MAGENTA - no firmware volume in mapped DRAM\r\n");
+      Print (L"A54xLinuxDxe v13.69: MAGENTA - no firmware volume in mapped DRAM\r\n");
       PaintStage (0xFF, 0x00, 0xFF, 1);
       HoldFor (15);
       Freeze ();
@@ -4622,7 +4664,7 @@ A54xLinuxStart (
   mDtbBase    = mFdBase + (UINT64)FD_TO_DTB;
   JournalBegin (mFdBase);
   Print (
-         L"A54xLinuxDxe v13.68: fd 0x%lx esp 0x%lx\r\n",
+         L"A54xLinuxDxe v13.69: fd 0x%lx esp 0x%lx\r\n",
          (UINTN)mFdBase,
          (UINTN)mEspBase
          );
@@ -4638,7 +4680,7 @@ A54xLinuxStart (
     EspMode = *(volatile UINT32 *)(UINTN)(mEspBase + ESP_MODE_OFFSET);
   } else {
     Print (
-           L"A54xLinuxDxe v13.68: no A54XESP! at 0x%lx - assuming linux\r\n",
+           L"A54xLinuxDxe v13.69: no A54XESP! at 0x%lx - assuming linux\r\n",
            (UINTN)mEspBase
            );
     EspMode = ESP_MODE_LINUX;
@@ -4646,7 +4688,7 @@ A54xLinuxStart (
 
   if (EspMode != ESP_MODE_LINUX) {
     Print (
-           L"A54xLinuxDxe v13.68: shell mode (mode word 0x%x) - panel left to BDS\r\n",
+           L"A54xLinuxDxe v13.69: shell mode (mode word 0x%x) - panel left to BDS\r\n",
            (UINTN)EspMode
            );
 
@@ -4663,13 +4705,13 @@ A54xLinuxStart (
     // are still worth a photo: they are the proof that scan, shim word and
     // header agree.
     PaintReadout (Found);
-    Print (L"A54xLinuxDxe v13.68: readout - scan found 0x%lx", (UINTN)Found);
+    Print (L"A54xLinuxDxe v13.69: readout - scan found 0x%lx", (UINTN)Found);
     if (gST->ConOut != NULL) {
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     }
 
     Print (
-           L"A54xLinuxDxe v13.68: ORANGE - shell mode, word 0x%x\r\n",
+           L"A54xLinuxDxe v13.69: ORANGE - shell mode, word 0x%x\r\n",
            (UINTN)EspMode
            );
     PaintSquares (2);
@@ -4683,7 +4725,7 @@ A54xLinuxStart (
   // (above PaintStage(..., 11)), where a photo taken seconds after boot can
   // actually reach it. The read and the paint are unchanged - see DumpSecLog.
   //
-  Print (L"A54xLinuxDxe v13.68: linux mode - staged test, then StartImage\r\n");
+  Print (L"A54xLinuxDxe v13.69: linux mode - staged test, then StartImage\r\n");
 
   //
   // v13.33: black is stage 3 - the FD is resolved and nothing has been copied
@@ -4719,7 +4761,7 @@ A54xLinuxStart (
   // no driver can be handed.
   //
   Print (
-         L"A54xLinuxDxe v13.68: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
+         L"A54xLinuxDxe v13.69: relocate 0x%lx -> 0x%lx, 0x%lx -> 0x%lx\r\n",
          (UINT64)(UINTN)mKernelBase,
          (UINT64)PAYLOAD_WINDOW_BASE,
          (UINT64)(UINTN)mDtbBase,
@@ -4737,7 +4779,7 @@ A54xLinuxStart (
     );
   mKernelBase = PAYLOAD_WINDOW_BASE;
   mDtbBase    = PAYLOAD_WINDOW_DTB;
-  Print (L"A54xLinuxDxe v13.68: relocation complete\r\n");
+  Print (L"A54xLinuxDxe v13.69: relocation complete\r\n");
 
   //
   // v13.35: teal is stage 4b - both copies returned and the tree parse is
@@ -5408,6 +5450,53 @@ A54xLinuxStart (
   while (*DigestTag != 0) {
    CmdLine[CmdLength++] = *DigestTag++;
   }
+
+  //
+  // v13.69: publish the framebuffer geometry beside the map digest. This
+  // panel has no DRM, no fbdev and no VT, so the only description of the
+  // pixels user space may write is the GOP this driver has been painting
+  // through since v13.00 - and it dies with ExitBootServices. One command
+  // line token carries it across: base, width, height, stride and pixel
+  // order. fbtext reads /proc/cmdline, maps base & ~0xFFF through /dev/mem
+  // and draws the first frame this port owns.
+  //
+  {
+   EFI_GRAPHICS_OUTPUT_PROTOCOL *FbGop;
+   UINT64 FbBase;
+   UINTN FbShift;
+   UINTN FbNib;
+   UINTN FbLen;
+   CHAR16 FbDigits[17];
+
+   FbGop = NULL;
+   if (!EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&FbGop)) &&
+       (FbGop != NULL) && (FbGop->Mode != NULL) && (FbGop->Mode->Info != NULL))
+   {
+    FbBase = (UINT64)FbGop->Mode->FrameBufferBase;
+    FbLen = 0;
+    for (FbShift = 60; ; FbShift -= 4) {
+     FbNib = (UINTN)((FbBase >> FbShift) & 0xFULL);
+     FbDigits[FbLen++] = (CHAR16)((FbNib < 10) ? (L'0' + FbNib) : (L'A' + (FbNib - 10)));
+     if (FbShift == 0) {
+      break;
+     }
+    }
+    FbDigits[FbLen] = 0;
+
+    CmdLine[CmdLength++] = L' ';
+    AppendTag (CmdLine, &CmdLength, L"a54xfb=0x");
+    AppendTag (CmdLine, &CmdLength, FbDigits);
+    AppendTag (CmdLine, &CmdLength, L",");
+    AppendUint (CmdLine, &CmdLength, (UINT64)FbGop->Mode->Info->HorizontalResolution);
+    AppendTag (CmdLine, &CmdLength, L",");
+    AppendUint (CmdLine, &CmdLength, (UINT64)FbGop->Mode->Info->VerticalResolution);
+    AppendTag (CmdLine, &CmdLength, L",");
+    AppendUint (CmdLine, &CmdLength, (UINT64)FbGop->Mode->Info->PixelsPerScanLine);
+    AppendTag (CmdLine, &CmdLength, L",");
+    AppendUint (CmdLine, &CmdLength, (UINT64)FbGop->Mode->Info->PixelFormat);
+   }
+  }
+
   LoadedImage->LoadOptionsSize = (UINT32)((CmdLength + 1) * sizeof (CHAR16));
   LoadedImage->LoadOptions = CmdLine;
 
@@ -5428,7 +5517,7 @@ A54xLinuxStart (
     UINTN LineLen;
 
     PaintScreen (0x00, 0x20, 0x40);
-    PaintString (24, 60, 4, "A54XMAP v13.68");
+    PaintString (24, 60, 4, "A54XMAP v13.69");
 
     LineLen = AppendText (Line, sizeof (Line), "n=");
     LineLen += AppendNumber (Line + LineLen, sizeof (Line) - LineLen, (UINTN)DigestCount);
@@ -5599,7 +5688,7 @@ Print (L"linux: command line UTF-16 bytes=0x%x: %s\r\n",
    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
  }
 
- Print (L"linux: v13.68 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
+ Print (L"linux: v13.69 conout live - fill(Y) %r, invoking StartImage\r\n", Status);
   Status = gBS->StartImage (KernelHandle, NULL, NULL);
   Print (L"linux: StartImage returned %r; ExitBootServices-failed-event=%u\r\n",
          Status, (UINTN)mExitBootServicesFailureObserved);
