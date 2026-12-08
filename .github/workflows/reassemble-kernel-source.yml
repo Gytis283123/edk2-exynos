@@ -13,6 +13,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: a54x-linux-input-r6
+      RELEASE_ID: 474165895
       EXPECTED_SHA256: 74eb1edec632f7eed23e3cc270ec76e4b8914d76c75981c7302c692a2e0e42a5
     steps:
       - name: Download verified transfer parts from draft release
@@ -42,7 +43,7 @@ jobs:
                   assert hashlib.sha256(data).hexdigest()==part['sha256']
                   stream.write(data); total+=len(data); digest.update(data)
           assert total==manifest['bytes'] and digest.hexdigest()==manifest['sha256']
-          release=json.loads(subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/releases/tags/'+os.environ['RELEASE_TAG']],text=True))
+          release=json.loads(subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/releases/'+os.environ['RELEASE_ID']],text=True))
           assert release['draft']
           existing=[a for a in release['assets'] if a['name']==manifest['asset']]
           if existing:
@@ -64,7 +65,7 @@ jobs:
               return json.loads(subprocess.check_output(['gh',*args],text=True))
           manifest=json.loads(Path('transfer/a54x-kernel-source-transfer.json').read_text())
           repo=os.environ['GITHUB_REPOSITORY']
-          release=gh('api','repos/'+repo+'/releases/tags/'+os.environ['RELEASE_TAG'])
+          release=gh('api','repos/'+repo+'/releases/'+os.environ['RELEASE_ID'])
           assert release['draft']
           assets={a['name']:a for a in release['assets']}
           item=assets[manifest['asset']]
