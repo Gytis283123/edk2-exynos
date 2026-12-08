@@ -1,0 +1,80 @@
+name: Assemble A54 kernel source release asset
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: a54x-r6-kernel-source-transfer
+  cancel-in-progress: false
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: a54x-linux-input-r6
+      EXPECTED_SHA256: 74eb1edec632f7eed23e3cc270ec76e4b8914d76c75981c7302c692a2e0e42a5
+    steps:
+      - name: Download verified transfer parts from draft release
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx true
+          mkdir transfer
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir transfer --pattern 'a54x-kernel-source-part-*' --pattern 'a54x-kernel-source-transfer.json'
+      - name: Reassemble and verify the exact original archive
+        id: assemble
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,os,subprocess
+          folder=Path('transfer')
+          manifest=json.loads((folder/'a54x-kernel-source-transfer.json').read_text())
+          assert manifest['version']==1
+          assert manifest['asset']=='a54x-samsung-kernel-source.tar.gz'
+          assert manifest['sha256']==os.environ['EXPECTED_SHA256']
+          assert manifest['bytes']==254872442
+          assert 1<=len(manifest['parts'])<=256
+          output=folder/manifest['asset']; total=0; digest=hashlib.sha256()
+          with output.open('wb') as stream:
+              for index,part in enumerate(manifest['parts']):
+                  assert part['name']==f'a54x-kernel-source-part-{index:04d}'
+                  data=(folder/part['name']).read_bytes()
+                  assert len(data)==part['bytes']
+                  assert hashlib.sha256(data).hexdigest()==part['sha256']
+                  stream.write(data); total+=len(data); digest.update(data)
+          assert total==manifest['bytes'] and digest.hexdigest()==manifest['sha256']
+          release=json.loads(subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/releases/tags/'+os.environ['RELEASE_TAG']],text=True))
+          assert release['draft']
+          existing=[a for a in release['assets'] if a['name']==manifest['asset']]
+          if existing:
+              assert len(existing)==1 and existing[0]['state']=='uploaded'
+              assert existing[0]['size']==total and existing[0]['digest']=='sha256:'+manifest['sha256']
+          with open(os.environ['GITHUB_OUTPUT'],'a') as stream:
+              stream.write('upload='+('false' if existing else 'true')+'\n')
+          print('PASS exact reassembly:',total,digest.hexdigest())
+          PY
+      - name: Upload the original single source archive
+        if: steps.assemble.outputs.upload == 'true'
+        run: gh release upload "$RELEASE_TAG" transfer/a54x-samsung-kernel-source.tar.gz --repo "$GITHUB_REPOSITORY"
+      - name: Verify remote archive digest before deleting temporary parts
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,os,subprocess
+          def gh(*args):
+              return json.loads(subprocess.check_output(['gh',*args],text=True))
+          manifest=json.loads(Path('transfer/a54x-kernel-source-transfer.json').read_text())
+          repo=os.environ['GITHUB_REPOSITORY']
+          release=gh('api','repos/'+repo+'/releases/tags/'+os.environ['RELEASE_TAG'])
+          assert release['draft']
+          assets={a['name']:a for a in release['assets']}
+          item=assets[manifest['asset']]
+          assert item['state']=='uploaded' and item['size']==254872442
+          assert item['digest']=='sha256:'+os.environ['EXPECTED_SHA256']
+          # The final asset has been independently hashed by GitHub. Delete only
+          # names from the validated transfer manifest after this exact check.
+          names=[p['name'] for p in manifest['parts']]+['a54x-kernel-source-transfer.json']
+          for name in names:
+              asset=assets[name]
+              subprocess.run(['gh','api','--method','DELETE','repos/'+repo+'/releases/assets/'+str(asset['id'])],check=True)
+          print('PASS final remote digest; temporary transfer assets removed')
+          PY
