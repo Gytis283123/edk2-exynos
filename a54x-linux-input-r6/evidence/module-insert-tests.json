@@ -1,0 +1,34 @@
+{
+  "passed": true,
+  "physical_device_tested": false,
+  "source_sha256": "6168924f2608c76ec39af68bca15d2c01aaa56984983e1f15b1c0bb389b6fbf3",
+  "arm_binary_sha256": "af3962f93a38579d97bc053018e325f99207df352f99f6360ad1bc41a2c4c06c",
+  "binary_sha256": "af3962f93a38579d97bc053018e325f99207df352f99f6360ad1bc41a2c4c06c",
+  "arm_binary_bytes": 532408,
+  "checks": [
+    "real native and ARM syscall rejection",
+    "missing file errno=2",
+    "flags=0 and exact lcd_id parameters",
+    "success and numeric failure records",
+    "no fallback for EPERM EINVAL ENOEXEC EKEYREJECTED ELIBBAD",
+    "ENOSYS-only init_module fallback and bounded fallback image"
+  ],
+  "actual_syscall_results": [
+    {
+      "architecture": "native",
+      "returncode": 1,
+      "actual_rejection": [
+        "MODULE_INSERT syscall=finit_module errno=1 result=failure"
+      ]
+    },
+    {
+      "architecture": "arm-qemu",
+      "returncode": 1,
+      "actual_rejection": [
+        "MODULE_INSERT syscall=finit_module errno=38 result=failure",
+        "MODULE_INSERT syscall=init_module errno=38 result=failure"
+      ]
+    }
+  ],
+  "injected_control_flow_output": "MODULE_INSERT syscall=finit_module errno=0 result=success\nMODULE_INSERT syscall=arguments errno=7 result=failure\nMODULE_INSERT syscall=finit_module errno=0 result=success\nMODULE_INSERT syscall=finit_module errno=1 result=failure\nMODULE_INSERT syscall=finit_module errno=22 result=failure\nMODULE_INSERT syscall=finit_module errno=8 result=failure\nMODULE_INSERT syscall=finit_module errno=129 result=failure\nMODULE_INSERT syscall=finit_module errno=80 result=failure\nMODULE_INSERT syscall=finit_module errno=38 result=failure\nMODULE_INSERT syscall=init_module errno=0 result=success\nMODULE_INSERT syscall=finit_module errno=38 result=failure\nMODULE_INSERT syscall=init_module errno=129 result=failure\nMODULE_INSERT syscall=finit_module errno=38 result=failure\nMODULE_INSERT syscall=read errno=27 result=failure\nMODULE_INSERT syscall=open errno=2 result=failure\nMODULE_INSERT syscall=arguments errno=22 result=failure\nPASS helper: real control flow, flags=0, exact parameters and errno, ENOSYS-only fallback\n"
+}

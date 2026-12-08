@@ -1,0 +1,442 @@
+[
+  {
+    "name": "a54x_boot_display.ko",
+    "source": "/mnt/c/Users/gycioc/Documents/EDK2-A54X/out-v1380-linux/display-source/a54x_boot_display.ko",
+    "bytes": 21272,
+    "sha256": "bfd110025683c076ad4f3050afa4d6109ed81f844c94511749c0bb579e1e621c",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 22,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "pinctrl-samsung-core.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/pinctrl/samsung/pinctrl-samsung-core.ko",
+    "bytes": 136464,
+    "sha256": "e9f88894e20ab1744d3e90b70b72b02b83aa904067ee8d1c6f8f7b44872a44f1",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 73,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "sec_pm_qos_monitor.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/samsung/pm/sec_pm_qos_monitor.ko",
+    "bytes": 28392,
+    "sha256": "c3161c60236d73e8c8224c3b1b0929b0f68bf71f4ca021585ecc0c22e413d3a9",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 29,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "exynos_pm_qos.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/pm_qos/exynos_pm_qos.ko",
+    "bytes": 335408,
+    "sha256": "9f74a3024f4333e97ce440a02c2bb1197f6f44cbfe51e030782511d905f404f5",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 47,
+    "depends": "sec_pm_qos_monitor",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-pmu-if.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos-pmu-if.ko",
+    "bytes": 24680,
+    "sha256": "a4035342f2f572bbccee0b3b4f8e497e813907f8a5a470e3d7af3fe71c9b885b",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 23,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "dss.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos/debug/dss.ko",
+    "bytes": 441856,
+    "sha256": "6d3c4307cb956101fba15c9304a85b712167c96bb099f485c2e64d4197f05a98",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 138,
+    "depends": "exynos-pmu-if",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-chipid_v2.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos/exynos-chipid_v2.ko",
+    "bytes": 30064,
+    "sha256": "11525f89e4e4f6b8f12f8be61b30f4b3521bb3ce52ed61e889999a89d5be193f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 25,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-reboot.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/power/reset/exynos/exynos-reboot.ko",
+    "bytes": 29112,
+    "sha256": "da8b91b2c1660f14c8e9d84dd825b680c021989f461b81ffe726ec6b62d0fc55",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 17,
+    "depends": "exynos-chipid_v2",
+    "softdep": ""
+  },
+  {
+    "name": "exynos_acpm.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/acpm/exynos_acpm.ko",
+    "bytes": 89864,
+    "sha256": "84c2094476f5680f2baeb61a021560c04f6fb463b30118128fa30e204022e762",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 77,
+    "depends": "dss,exynos-reboot",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-adv-tracer.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos/debug/exynos-adv-tracer.ko",
+    "bytes": 43368,
+    "sha256": "552e24875ce20eae7c6838b3f64e7a54f846074ee3fb9179a619afeb5312bbd4",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 35,
+    "depends": "exynos-pmu-if,dss",
+    "softdep": ""
+  },
+  {
+    "name": "sec_debug_dprt.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/samsung/debug/sec_debug_dprt.ko",
+    "bytes": 38344,
+    "sha256": "8d28cafcfaa3532c249113cdb4ab3ff8662bf5044111b3bbc1c0bad97ed8216a",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 29,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "sec_debug_base_early.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/samsung/debug/sec_debug_base_early.ko",
+    "bytes": 39360,
+    "sha256": "67833d6f9ed84a0c0832cb0abd1f49956a1706207cf6893b0083bdff36e1565f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 54,
+    "depends": "dss,sec_debug_dprt",
+    "softdep": ""
+  },
+  {
+    "name": "sec_debug_extra_info.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/samsung/debug/sec_debug_extra_info.ko",
+    "bytes": 99008,
+    "sha256": "a29dbea2e13ca813c4a4df6f28d1cd11119cc1c343bccf8f58a47ec01370c32d",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 52,
+    "depends": "sec_debug_base_early",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-s2mpu.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos/exynos-s2mpu.ko",
+    "bytes": 60944,
+    "sha256": "6aa09c133504c2626181062909c2d99ad45ef5e700fd089e416fd6fba61e3dbb",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 34,
+    "depends": "exynos_pm_qos,dss",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-el2.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos/exynos-el2.ko",
+    "bytes": 34880,
+    "sha256": "b43048c68de88c8fd40dfe74ad8e31d4872ff74a825c8d0e83dac0cf80decd5b",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 29,
+    "depends": "dss",
+    "softdep": ""
+  },
+  {
+    "name": "exynos-pd_el3.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/exynos-pd/exynos-pd_el3.ko",
+    "bytes": 14704,
+    "sha256": "8fd54cdd14c79ca353f84fa14629ce5c0be3f6a7407321484314cd7ad1d696bc",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 6,
+    "depends": "exynos-s2mpu",
+    "softdep": "pre: exynos-el2"
+  },
+  {
+    "name": "ect_parser.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/ect_parser/ect_parser.ko",
+    "bytes": 81232,
+    "sha256": "1405a1dc93051faac1f86b6fddfcc3f30f61507fc3aa770c0e7a80267a682b2f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 26,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "cmupmucal.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/soc/samsung/cal-if/cmupmucal.ko",
+    "bytes": 1157600,
+    "sha256": "bc068c17a9fcbde9b45963bb0aa1bca35af8ddf86152d4eac852f235edbcbd98",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 91,
+    "depends": "exynos_pm_qos,exynos_acpm,exynos-adv-tracer,sec_debug_extra_info,exynos-pd_el3,dss,ect_parser,exynos-pmu-if",
+    "softdep": ""
+  },
+  {
+    "name": "clk_exynos.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/clk/samsung/clk_exynos.ko",
+    "bytes": 70488,
+    "sha256": "aee8d6a3834af20830c6cb98262735d978db2d67d7d4ad1180f53746d23f12ee",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 31,
+    "depends": "cmupmucal,dss",
+    "softdep": ""
+  },
+  {
+    "name": "vbus_notifier.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/usb/common/vbus_notifier/vbus_notifier.ko",
+    "bytes": 19936,
+    "sha256": "e2380a480abf23e1131a67c3b0c4287690218a03c389c1a86adf3ccd84fc36fc",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 9,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "usb_notify_layer.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/usb/notify/usb_notify_layer.ko",
+    "bytes": 271504,
+    "sha256": "cabfc163ba1ccdd2ed0ab0b1eab467e9f65b1ab8ea737c200fe960c99367aa67",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 110,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "if_cb_manager.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/usb/typec/manager/if_cb_manager.ko",
+    "bytes": 27400,
+    "sha256": "a89b7ac1fec8c4214bad08c154b4fada59c19013e0cbbdf68ecd426b7b26441a",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 7,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "switch_class.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/staging/android/switch/switch_class.ko",
+    "bytes": 23728,
+    "sha256": "1c0ec44d4627be124d7abc3bc5225af2f18de291d8590a09159ee4ec3daa5da5",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 19,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "sec_class.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/samsung/sec_class.ko",
+    "bytes": 19336,
+    "sha256": "3b4f06dcb294ea1e4f8f64d005e00fb6704fa8b38a7302bdf588b52459e4e1e9",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 10,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "common_muic.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/muic/common/common_muic.ko",
+    "bytes": 95992,
+    "sha256": "f3dc5b73e76482086ce47b7694d873781ad1b21cd15350e6bdc07951446cacad",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 33,
+    "depends": "if_cb_manager,switch_class,sec_class,usb_notify_layer",
+    "softdep": ""
+  },
+  {
+    "name": "pdic_notifier_module.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/usb/typec/common/pdic_notifier_module.ko",
+    "bytes": 95896,
+    "sha256": "23c71910653f805e47598f76a4bf616379cb1b1c8aed8cb784f83401df0cc928",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 41,
+    "depends": "sec_class,switch_class,usb_notify_layer",
+    "softdep": ""
+  },
+  {
+    "name": "abc.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/sti/abc/abc.ko",
+    "bytes": 97920,
+    "sha256": "5f76db39a78d2bbe8a26c4b51fa02d3639f77171e3918de1dc7e58961475b28f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 53,
+    "depends": "sec_class",
+    "softdep": ""
+  },
+  {
+    "name": "usb_typec_manager.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/usb/typec/manager/usb_typec_manager.ko",
+    "bytes": 77264,
+    "sha256": "c52e4b4d06a29b3d97dbcb833dc3168eceb1959dda2caf9987ae0f33dea761ff",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 49,
+    "depends": "usb_notify_layer,common_muic,pdic_notifier_module,vbus_notifier,abc",
+    "softdep": ""
+  },
+  {
+    "name": "sec_tsp_log.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/input/sec_input/sec_tsp_log.ko",
+    "bytes": 46528,
+    "sha256": "51bbd1d8a3af2bbe4f064635d1b160cecb0cbdebd9a126351405460cc6567d20",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 26,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "sec_common_fn.ko",
+    "source": "touch-modules/sec_common_fn.ko",
+    "bytes": 158512,
+    "sha256": "4f33f8972a14cb0f913a72a13a673efd8963de5100cdad212fb0e61a713b056d",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 69,
+    "depends": "vbus_notifier,usb_typec_manager,sec_tsp_log",
+    "softdep": "",
+    "variant": "A54X_RAMROOT_TOUCH / legacy real-MT frame synchronization"
+  },
+  {
+    "name": "sec_cmd.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/input/sec_input/sec_cmd.ko",
+    "bytes": 44512,
+    "sha256": "11d47052ddf5d3fd5ba0b9f8351311cf090d9d1269ab80da479caa12f21501b7",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 44,
+    "depends": "sec_tsp_log,sec_class",
+    "softdep": ""
+  },
+  {
+    "name": "sec_tclm_v2.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/input/sec_input/sec_tclm_v2.ko",
+    "bytes": 45616,
+    "sha256": "fb0dcc65ffb9a6313fd1f0e4b4db7e2886c205a47152bbafd60684079f4bb24a",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 13,
+    "depends": "sec_tsp_log",
+    "softdep": ""
+  },
+  {
+    "name": "sec_tsp_dumpkey.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/input/sec_input/sec_tsp_dumpkey.ko",
+    "bytes": 27816,
+    "sha256": "5897c1096716a9b8a9b93e74657dc9527ed180e225c006c955c6b9c883162071",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 18,
+    "depends": "sec_common_fn",
+    "softdep": ""
+  },
+  {
+    "name": "tzdev.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/misc/tzdev/tzdev.ko",
+    "bytes": 328480,
+    "sha256": "b1bbdf884c0e8a707b2bb6eb9adc3031acf8cbf8bc847e5c34654cf5d54954b7",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 126,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "tuihw-inf.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/misc/tui/tuihw-inf.ko",
+    "bytes": 28464,
+    "sha256": "34ea0181f8eb1e04e3a0ff6112086e2ce69f4ca7ce7d30c065cad54939c4891e",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 15,
+    "depends": "tzdev",
+    "softdep": ""
+  },
+  {
+    "name": "i2c-exynos5.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/i2c/busses/i2c-exynos5.ko",
+    "bytes": 49064,
+    "sha256": "32609b7e7583191f111928c9cef3df9e8c3828920ca4ca5d65653f426dc87d00",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 65,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "sec_input_notifier.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/input/sec_input/sec_input_notifier.ko",
+    "bytes": 16944,
+    "sha256": "215ce816de677c1efac335f6866d0d9ecd13a09dff5e5de85a1e2001fcc0ee08",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 6,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "acpm-mfd-bus.ko",
+    "source": "/home/gycioc/a54x-v1372-kbuild/drivers/i2c/busses/acpm-mfd-bus.ko",
+    "bytes": 17728,
+    "sha256": "8cc65aa9a98585d048f22b7b4b3f70d1e981302351afbc42451e5a0c59c55243",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 8,
+    "depends": "",
+    "softdep": ""
+  },
+  {
+    "name": "synaptics_ts.ko",
+    "source": "touch-modules/synaptics_ts.ko",
+    "bytes": 716336,
+    "sha256": "702ad8955f531a65b442ff2ff20a13e8fd05f271dcc7cf2a01ff8bc25f9ce5b9",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 134,
+    "depends": "sec_common_fn,sec_cmd,sec_tclm_v2,sec_tsp_log,sec_tsp_dumpkey,tuihw-inf,i2c-exynos5,sec_input_notifier",
+    "softdep": "pre: acpm-mfd-bus",
+    "variant": "A54X_RAMROOT_TOUCH / registration entry and return diagnostics"
+  },
+  {
+    "name": "pmic_class.ko",
+    "source": "drivers/regulator/samsung/pmic/pmic_class.ko",
+    "bytes": 18016,
+    "sha256": "c756bef117dd69c47d2acd80eb9bc64fc223682bac0404c9b430dab5007a4bec",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 8,
+    "depends": "",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu16_mfd.ko",
+    "source": "drivers/mfd/samsung/pmic/s2mpu16_mfd.ko",
+    "bytes": 41088,
+    "sha256": "1d407d0d9588e44914127be1ac5085ffb63e4356f40d0dbe86aa4373d77954f2",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 35,
+    "depends": "pmic_class,exynos_acpm",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu15_mfd.ko",
+    "source": "drivers/mfd/samsung/pmic/s2mpu15_mfd.ko",
+    "bytes": 42936,
+    "sha256": "fc3210c71289a604e062290d3adfb627f72d686a713340db18c080b482061550",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 47,
+    "depends": "s2mpu16_mfd,exynos_acpm",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu15_key_8835.ko",
+    "source": "drivers/input/keyboard/samsung/pmic/s2mpu15_key_8835.ko",
+    "bytes": 30592,
+    "sha256": "34d2344fccba73ba851a901a7f6cdc9154d6609555bf5e1d594f551d3d2bb82f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 33,
+    "depends": "",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  }
+]

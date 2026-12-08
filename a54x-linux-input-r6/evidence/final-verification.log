@@ -1,0 +1,5 @@
+PASS LinuxInput-r6: unchanged kernel/DT/boot route, real modules/recorder, rootfs readback, Odin TAR
+Image: /mnt/c/Users/gycioc/Documents/EDK2-A54X/out-a54x-linux-input-r6/boot-a54x-linux-input-r6.img
+Odin AP: /mnt/c/Users/gycioc/Documents/EDK2-A54X/out-a54x-linux-input-r6/boot-a54x-linux-input-r6.tar
+Initramfs 1328875/2097152 bytes. Physical tests: NOT TESTED.
+PASS source restoration, pinned kernel/config, all R5 outputs and prior R4 preservation, module/test/source hash agreement; physical tests NOT TESTED.

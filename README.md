@@ -1,3 +1,10 @@
+<!-- A54X-LINUX-INPUT-R6 -->
+# Galaxy A54: LinuxInput-r6
+
+User-reported working R6 input build for SM-A546B. [Download the flashable Odin TAR](https://github.com/Gytis283123/edk2-exynos/releases/tag/a54x-linux-input-r6) | [Source, validation and build notes](a54x-linux-input-r6/README.md).
+
+---
+
 # EDK2 UEFI firmware for Samsung Exynos platforms
 
 ![banner_wide_dark](https://user-images.githubusercontent.com/17036722/199902341-b086ec31-8d5c-4766-953a-8b9e1492de8b.png)

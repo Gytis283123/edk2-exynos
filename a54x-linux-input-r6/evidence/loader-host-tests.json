@@ -1,0 +1,32 @@
+{
+  "passed": true,
+  "physical_device_tested": false,
+  "loader_sha256": "824d1a2a43b5cf30174ba39b4cbe9af5502b6d6b057acce379a7dcef1432b744",
+  "source_sha256": "824d1a2a43b5cf30174ba39b4cbe9af5502b6d6b057acce379a7dcef1432b744",
+  "packaged_busybox_sha256": "ef395741be5d7821993ad60ed566c8cda6c69f421e4e1ef9070b033020274750",
+  "busybox_sha256": "ef395741be5d7821993ad60ed566c8cda6c69f421e4e1ef9070b033020274750",
+  "packaged_busybox_shell_and_applets_emulated": true,
+  "checks": [
+    "display-ready_deadline_stops_before_later_insertion",
+    "module-visible_deadline_stops_before_later_insertion",
+    "display-supply_deadline_stops_before_later_insertion",
+    "production_gate_limit_is_60_seconds",
+    "blocked_insertion_keeps_exact_ack_token_reports_elapsed_without_kill_or_retry",
+    "every_attempt_preserves_before_output_numeric_result_and_after",
+    "lcd_id_parameter_unchanged",
+    "independent_pmic_failure_does_not_suppress_touch_reprobe",
+    "second_loader_run_never_reinserts_or_overwrites_prior_attempts",
+    "touch_once_reprobe_finishes_before_independent_blocked_key_probe",
+    "touch_provider_failure_suppresses_normal_reprobe",
+    "invalid_test_deadline_overrides_are_rejected"
+  ],
+  "helper_checks": [
+    "real native and ARM syscall rejection",
+    "missing file errno=2",
+    "flags=0 and exact lcd_id parameters",
+    "success and numeric failure records",
+    "no fallback for EPERM EINVAL ENOEXEC EKEYREJECTED ELIBBAD",
+    "ENOSYS-only init_module fallback and bounded fallback image"
+  ],
+  "limitation": "isolated sysfs/procfs and module outcomes; no phone touch validation"
+}

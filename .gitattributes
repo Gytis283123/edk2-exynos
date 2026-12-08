@@ -1,1 +1,5 @@
 *.asl linguist-language=c
+
+# Preserve the hashes of the published source snapshot and historical reports.
+a54x-linux-input-r6/** -text
+tools/linux-init/*.sh text eol=lf

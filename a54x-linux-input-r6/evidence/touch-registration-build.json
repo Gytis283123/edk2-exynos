@@ -1,0 +1,56 @@
+{
+  "kernel_rebuilt": false,
+  "kernel_config_modified": false,
+  "baseline_release": "LinuxInput-r5",
+  "variant": "A54X_RAMROOT_TOUCH",
+  "original_sources_restored": true,
+  "protected_build_input_sha256": {
+    "/home/gycioc/a54x/.config": "132398cd292d46fd27b95b45a987c83b6a2c2862f522c48c17074d85f01b2a88",
+    "/home/gycioc/a54x-v1372-kbuild/.config": "132398cd292d46fd27b95b45a987c83b6a2c2862f522c48c17074d85f01b2a88",
+    "/home/gycioc/a54x/arch/arm64/boot/Image": "16233c2161e3d93dbe8109a75f09fa598d91fafa9c36d589898e1659c58ecfad",
+    "/mnt/c/Users/gycioc/Documents/EDK2-A54X/kernel-ref/a54x-kernel-v1369.Image": "16233c2161e3d93dbe8109a75f09fa598d91fafa9c36d589898e1659c58ecfad",
+    "/mnt/c/Users/gycioc/Documents/EDK2-A54X/out-v1382-linux/kernel.config": "132398cd292d46fd27b95b45a987c83b6a2c2862f522c48c17074d85f01b2a88",
+    "/home/gycioc/a54x/vmlinux.symvers": "296c90f02faa4c87260f14c0ae6cdd1059c7efba921aaae1eff61f2e4e9dbecb",
+    "/home/gycioc/a54x-v1372-kbuild/vmlinux.symvers": "296c90f02faa4c87260f14c0ae6cdd1059c7efba921aaae1eff61f2e4e9dbecb"
+  },
+  "sources": {
+    "drivers/input/sec_input/sec_common_fn.c": {
+      "original_sha256": "b3280a7ce2ff03b42994811a987160170d00e555e77f4d577a845f6c8c9ddca5",
+      "modified_sha256": "a95528c8504a2ade46951df978c9db9e4f62938226513533adb7886baaa293c5",
+      "baseline_modified_sha256": "478bcd6e86138fd5e4d3121f67f048d6344af6a42cecea7f1a851a3356955626"
+    },
+    "drivers/input/sec_input/synaptics/synaptics_core.c": {
+      "original_sha256": "eef85292df1133749c8e09305bc20afe6a4bbdf2d38bff6a06c14994596d8063",
+      "modified_sha256": "f8403ce06cbbf22f8e4f411fe9041b1ce07f317f695ed801958fcb241b6397a1",
+      "r5_modified_sha256": "e0f362369af1f2247eb13ba4cdcc3269bfabbea86d47c03b4c335e5ace64030b"
+    },
+    "drivers/i2c/busses/i2c-exynos5.c": {
+      "original_sha256": "078eb4935941cda07af7ca74e961a16fdeb42da84d803e5ef27e562a06280cab",
+      "modified_sha256": "4f64795087e581d6d549d960ff00f60d577c96ec9d103a8c8a3129ce49c439a6",
+      "cpu_idle_guard_count": 23
+    },
+    "drivers/input/sec_input/synaptics/synaptics_interrupt.c": {
+      "original_sha256": "2273546c9dcb2bfb0bb13553448f4603e762cc70dd26469089544a26c97c169e",
+      "modified_sha256": "c77722476d604d408b858a9affab65f45c958e7ba6905c139df00c5122d8877d"
+    }
+  },
+  "module": {
+    "name": "synaptics_ts.ko",
+    "path": "out-a54x-linux-input-r6/touch-modules/synaptics_ts.ko",
+    "bytes": 716336,
+    "sha256": "702ad8955f531a65b442ff2ff20a13e8fd05f271dcc7cf2a01ff8bc25f9ce5b9",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "depends": "sec_common_fn,sec_cmd,sec_tclm_v2,sec_tsp_log,sec_tsp_dumpkey,tuihw-inf,i2c-exynos5,sec_input_notifier",
+    "softdep": "pre: acpm-mfd-bus",
+    "checked_symbol_crcs": 134,
+    "required_import_count": 133,
+    "required_imports_unchanged": true,
+    "exported_abi_unchanged": true,
+    "registration_markers_in_binary": true,
+    "inherited_probe_and_irq_markers_in_binary": true,
+    "baseline_module_sha256": "cf4e3bd8035af14bd8134b36a465c01be950b4b5057100306402e97f77d57c45"
+  },
+  "probe_behavior_changed": false,
+  "phone_tested": false,
+  "physical_touch_events_verified": false
+}

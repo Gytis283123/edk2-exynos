@@ -1,0 +1,81 @@
+--- a/drivers/input/keyboard/samsung/pmic/s2mpu15_key_8835.c
++++ b/drivers/input/keyboard/samsung/pmic/s2mpu15_key_8835.c
+@@ -62,13 +62,12 @@
+ 	return -1;
+ }
+ 
+-static void s2mpu15_keys_power_report_event(struct pmic_button_data *bdata)
++static void s2mpu15_keys_power_report_event(struct pmic_button_data *bdata, bool state)
+ {
+ 	const struct pmic_keys_button *button = bdata->button;
+ 	struct input_dev *input = bdata->input;
+ 	struct s2mpu15_keys_drvdata *ddata = input_get_drvdata(input);
+ 	unsigned int type = button->type ?: EV_KEY;
+-	int state = bdata->key_pressed;
+ 
+ 	if (s2mpu15_keys_wake_lock_timeout(ddata->dev, WAKELOCK_TIME) < 0) {
+ 		pr_err("%s: s2mpu15_keys_wake_lock_timeout fail\n", __func__);
+@@ -88,7 +87,7 @@
+ 						      struct pmic_button_data,
+ 						      key_work.work);
+ 
+-	s2mpu15_keys_power_report_event(bdata);
++	s2mpu15_keys_power_report_event(bdata, bdata->key_pressed);
+ 
+ 	if (bdata->button->wakeup)
+ 		pm_relax(bdata->input->dev.parent);
+@@ -105,9 +104,12 @@
+ 			bdata->key_pressed = true;
+ 
+ 			if (bdata->button->wakeup) {
++#ifndef A54X_RAMROOT_INPUT
+ 				const struct pmic_keys_button *button = bdata->button;
++#endif
+ 
+ 				pm_stay_awake(bdata->input->dev.parent);
++#ifndef A54X_RAMROOT_INPUT
+ 				if (bdata->suspended  &&
+ 				    (button->type == 0 || button->type == EV_KEY)) {
+ 					/*
+@@ -117,9 +119,17 @@
+ 					 */
+ 					input_report_key(bdata->input, button->code, 1);
+ 				}
++#endif
+ 			}
+ 
++#ifdef A54X_RAMROOT_INPUT
++			/* Preserve this physical edge before the next nested IRQ. */
++			s2mpu15_keys_power_report_event(bdata, true);
++			if (bdata->button->wakeup)
++				pm_relax(bdata->input->dev.parent);
++#else
+ 			queue_delayed_work(bdata->irq_wqueue, &bdata->key_work, 0);
++#endif
+ 		}
+ 
+ 	}
+@@ -136,7 +146,14 @@
+ 		struct pmic_button_data *bdata = &ddata->button_data[i];
+ 		if (bdata->irq_key_r == irq) {
+ 			bdata->key_pressed = false;
++#ifdef A54X_RAMROOT_INPUT
++			/* Preserve this physical edge before the next nested IRQ. */
++			s2mpu15_keys_power_report_event(bdata, false);
++			if (bdata->button->wakeup)
++				pm_relax(bdata->input->dev.parent);
++#else
+ 			queue_delayed_work(bdata->irq_wqueue, &bdata->key_work, 0);
++#endif
+ 		}
+ 	}
+ 
+@@ -151,7 +168,7 @@
+ 		struct pmic_button_data *bdata = &ddata->button_data[i];
+ 
+ 		bdata->key_pressed = false;
+-		s2mpu15_keys_power_report_event(bdata);
++		s2mpu15_keys_power_report_event(bdata, bdata->key_pressed);
+ 	}
+ }
+ 

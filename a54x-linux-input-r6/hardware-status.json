@@ -1,0 +1,15 @@
+{
+  "revision": "LinuxInput-r6",
+  "device": "Samsung Galaxy A54 SM-A546B / Exynos 1380",
+  "status": "USER_REPORTED_WORKING",
+  "user_report": "NO WAY!!! IT WORKS!",
+  "report_context": "User reported success after receiving the exact R6 TAR linked in this release.",
+  "per_key_and_multitouch_matrix": "NOT YET PROVIDED",
+  "independent_physical_event_capture": false,
+  "build_time_reports_preserved": true,
+  "build_time_report_note": "NOT TESTED in those reports describes validation at build time, before the user report.",
+  "sha256": {
+    "boot-a54x-linux-input-r6.tar": "1a10b86af5eb347ecd6775753d4cd797c7c119c55712088ab4ffcbdd7e05f447",
+    "boot-a54x-linux-input-r6.img": "08a7793e2e4ec338db95a7aaa8a9e06ffc5859d72040507b2db66e29faf05e7c"
+  }
+}

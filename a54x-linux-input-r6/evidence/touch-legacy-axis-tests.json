@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "production_functions_executed": true,
+  "kernel_mt_helpers_executed": true,
+  "stock_branch_unchanged": true,
+  "no_idle_or_duplicate_release_frames": true,
+  "press_move_multitouch_release_and_edges": true,
+  "physical_phone_tested": false,
+  "repeated_taps": 100,
+  "moves_per_tap": 20,
+  "asan_ubsan": true,
+  "source_sha256": "a95528c8504a2ade46951df978c9db9e4f62938226513533adb7886baaa293c5",
+  "kernel_mt_sha256": "ecdaab454b09e18110b2269d72eccf889cd2580ec6247cab6a3e62f75d6a7279"
+}

@@ -1,0 +1,219 @@
+--- a/drivers/i2c/busses/i2c-exynos5.c
++++ b/drivers/i2c/busses/i2c-exynos5.c
+@@ -1,3 +1,6 @@
++/* RAM-root variant: vendor system-idle accounting is omitted because
++ * exynos-cpupm is not loaded. Transfer, clock, IRQ, GPIO and runtime-PM
++ * paths remain intact. The normal build keeps the stock behavior. */
+ // SPDX-License-Identifier: GPL-2.0-only
+ /**
+  * i2c-exynos5.c - Samsung Exynos5 I2C Controller Driver
+@@ -28,7 +31,7 @@
+ #include <linux/regmap.h>
+ #include "../../pinctrl/core.h"
+ 
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ #include <soc/samsung/exynos-cpupm.h>
+ #endif
+ 
+@@ -1089,24 +1092,24 @@
+ #ifdef CONFIG_PM
+ 	clk_ret = pm_runtime_get_sync(i2c->dev);
+ 	if (clk_ret < 0) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 		ret = clk_enable(i2c->clk);
+ 		if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 			exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 			return ret;
+ 		}
+ 	}
+ #else
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 	ret = clk_enable(i2c->clk);
+ 	if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 		return ret;
+@@ -1171,7 +1174,7 @@
+ #ifdef CONFIG_PM
+ 	if (clk_ret < 0) {
+ 		clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 	}
+@@ -1179,7 +1182,7 @@
+ 	pm_runtime_put_autosuspend(i2c->dev);
+ #else
+ 	clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ #endif
+@@ -1325,7 +1328,7 @@
+ 	if (ret)
+ 		i2c->filter_cycle = EXYNOS5_I2C_DEFAULT_FILTER_CYCLE;
+ 
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	i2c->idle_ip_index = exynos_get_idle_ip_index(dev_name(&pdev->dev), 1);
+ #endif
+ 
+@@ -1338,14 +1341,16 @@
+ 	i2c->dev = &pdev->dev;
+ 	i2c->clk = devm_clk_get(&pdev->dev, "gate_hsi2c_clk");
+ 	if (IS_ERR(i2c->clk)) {
+-		dev_err(&pdev->dev, "cannot get clock\n");
+-		return -ENOENT;
++		ret = PTR_ERR(i2c->clk);
++		dev_err(&pdev->dev, "A54X_TOUCH I2C clock provider ret=%d\n", ret);
++		return ret;
+ 	}
+ 
+ 	i2c->rate_clk = devm_clk_get(&pdev->dev, "ipclk_hsi2c");
+ 	if (IS_ERR(i2c->rate_clk)) {
+-		dev_err(&pdev->dev, "cannot get rate clock\n");
+-		return -ENOENT;
++		ret = PTR_ERR(i2c->rate_clk);
++		dev_err(&pdev->dev, "A54X_TOUCH I2C rate clock provider ret=%d\n", ret);
++		return ret;
+ 	}
+ 
+ 	ret = clk_prepare(i2c->clk);
+@@ -1377,12 +1382,12 @@
+ #ifdef CONFIG_PM
+ 	pm_runtime_get_sync(&pdev->dev);
+ #else
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 	ret = clk_enable(i2c->clk);
+ 	if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 		return ret;
+@@ -1437,7 +1442,7 @@
+ 	pm_runtime_put_autosuspend(&pdev->dev);
+ #else
+ 	clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ #endif
+@@ -1449,7 +1454,7 @@
+ 	pm_runtime_put_autosuspend(&pdev->dev);
+ #else
+ 	clk_disable_unprepare(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ #endif
+@@ -1475,7 +1480,7 @@
+ 	struct exynos5_i2c *i2c = platform_get_drvdata(pdev);
+ 
+ 	clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 	i2c->runtime_resumed = 0;
+@@ -1489,13 +1494,13 @@
+ 	struct exynos5_i2c *i2c = platform_get_drvdata(pdev);
+ 	int ret = 0;
+ 
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 	ret = clk_enable(i2c->clk);
+ 	i2c->runtime_resumed = 1;
+ 	if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 		return ret;
+@@ -1516,12 +1521,12 @@
+ 
+ 	i2c_lock_bus(&i2c->adap, I2C_LOCK_ROOT_ADAPTER);
+ #ifdef CONFIG_I2C_SAMSUNG_HWACG
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 	ret = clk_enable(i2c->clk);
+ 	if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 		i2c_unlock_bus(&i2c->adap, I2C_LOCK_ROOT_ADAPTER);
+@@ -1529,7 +1534,7 @@
+ 	}
+ 	writel(HSI2C_SW_RST, i2c->regs + HSI2C_CTL);
+ 	clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ #endif
+@@ -1558,12 +1563,12 @@
+ 	if (!pm_runtime_status_suspended(dev))
+ 		exynos5_i2c_runtime_resume(dev);
+ 
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 0);
+ #endif
+ 	ret = clk_enable(i2c->clk);
+ 	if (ret) {
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 		exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 		i2c_unlock_bus(&i2c->adap, I2C_LOCK_ROOT_ADAPTER);
+@@ -1573,7 +1578,7 @@
+ 	exynos_usi_init(i2c);
+ 	exynos5_i2c_reset(i2c);
+ 	clk_disable(i2c->clk);
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(i2c->idle_ip_index, 1);
+ #endif
+ 	i2c->suspended = 0;
+@@ -1623,7 +1628,7 @@
+ 	if (ret)
+ 		goto out_err;
+ #endif /* CONFIG_PM_RUNTIME */
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(stui_i2c->idle_ip_index, 0);
+ #endif
+ 	return 0;
+@@ -1655,7 +1660,7 @@
+ #else /* CONFIG_PM_RUNTIME */
+ 	clk_disable(stui_i2c->clk);
+ #endif /* CONFIG_PM_RUNTIME */
+-#ifdef CONFIG_CPU_IDLE
++#if defined(CONFIG_CPU_IDLE) && !defined(A54X_RAMROOT_TOUCH)
+ 	exynos_update_ip_idle_status(stui_i2c->idle_ip_index, 1);
+ #endif
+ 	i2c_unlock_bus(adap, I2C_LOCK_ROOT_ADAPTER);

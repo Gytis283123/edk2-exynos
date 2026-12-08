@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "environment": "host renderer ASan/UBSan and shell with isolated sysfs/procfs fixtures",
+  "frontend_source_sha256": "58e177d9c20c606b83d89a368cb4a1deec9b4886cab3d8bd530c166508d61af7",
+  "snapshot_source_sha256": "0e56ac230f96305933d9e9398dc18a4f515d01bad8f10d1108ce15f5dc6e2cb5",
+  "checks": [
+    "four input summary rows",
+    "no header/terminal overlap",
+    "unchanged-frame no writes",
+    "bounded redraw",
+    "separate wait status preserves acknowledgement token",
+    "actual FDT capture",
+    "input inventory",
+    "module rejection preserved",
+    "numeric insertion evidence retained",
+    "shell syntax"
+  ],
+  "physical_device_tested": false
+}

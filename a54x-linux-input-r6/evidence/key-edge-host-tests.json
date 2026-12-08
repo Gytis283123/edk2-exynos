@@ -1,0 +1,27 @@
+{
+  "passed": true,
+  "actual_driver_irq_callbacks_extracted": true,
+  "rapid_opposite_edges_preserved": true,
+  "two_buttons_independent": true,
+  "duplicate_ev_key_values_filtered": true,
+  "no_assumed_suspend_press": true,
+  "unmatched_irq_ignored": true,
+  "wake_lock_released_after_irq": true,
+  "source_tests": [
+    {
+      "source": "s2mpu15_key_8835.stock.c",
+      "source_sha256": "a239792c161748af36d1c6d330d6b24c46f87fa54f053c76e22f53ceb96b4924",
+      "passed": true,
+      "baseline_edge_loss_reproduced": true,
+      "fixed_press_release_pairs_verified": 0
+    },
+    {
+      "source": "s2mpu15_key_8835.c",
+      "source_sha256": "0acdf6d49fc83d0232725b71f528f5a8701481792421da383a80381c9c9a6cb8",
+      "passed": true,
+      "baseline_edge_loss_reproduced": false,
+      "fixed_press_release_pairs_verified": 45
+    }
+  ],
+  "physical_hardware_tested": false
+}

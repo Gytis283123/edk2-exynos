@@ -1,0 +1,22 @@
+{
+  ".config": {
+    "sha256": "cfd63f0f2c1d9287ed3d6848cf50b9ba2935a9a748d5b4417dc616dc9df9fd05",
+    "bytes": 37966
+  },
+  "LICENSE": {
+    "sha256": "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548",
+    "bytes": 18348
+  },
+  "README": {
+    "sha256": "3c63ce904e3edc8e01b1b2e6d5b079520d93b467eeacef71656b242fc1ed6cfc",
+    "bytes": 8755
+  },
+  "Makefile": {
+    "sha256": "4e6615d3ba798b8e4f0727971efd57b26fbbafe812f1d135b0a24f15a7a12e40",
+    "bytes": 42980
+  },
+  "binary": {
+    "sha256": "ef395741be5d7821993ad60ed566c8cda6c69f421e4e1ef9070b033020274750",
+    "matches_packaged": true
+  }
+}

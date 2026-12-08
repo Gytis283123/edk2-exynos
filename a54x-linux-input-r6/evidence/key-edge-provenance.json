@@ -1,0 +1,9 @@
+{
+  "source": "drivers/input/keyboard/samsung/pmic/s2mpu15_key_8835.c",
+  "original_sha256": "a239792c161748af36d1c6d330d6b24c46f87fa54f053c76e22f53ceb96b4924",
+  "modified_sha256": "0acdf6d49fc83d0232725b71f528f5a8701481792421da383a80381c9c9a6cb8",
+  "compile_flag": "A54X_RAMROOT_INPUT",
+  "scope": "PMIC threaded key IRQ edge publication; no PMIC registers or shutdown behavior changed",
+  "original_kernel_source_modified": false,
+  "physical_key_tested": false
+}

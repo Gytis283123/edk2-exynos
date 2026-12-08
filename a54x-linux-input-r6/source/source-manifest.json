@@ -1,0 +1,512 @@
+{
+  "revision": "LinuxInput-r6",
+  "snapshot": "focused source and build metadata; no binary build products",
+  "user_report": "NO WAY!!! IT WORKS!",
+  "physical_status": "user-reported success; per-key/gesture matrix unconfirmed",
+  "original_build_reports_modified": false,
+  "file_count": 102,
+  "total_bytes": 1789255,
+  "files": {
+    "busybox-source-metadata/config": {
+      "sha256": "cfd63f0f2c1d9287ed3d6848cf50b9ba2935a9a748d5b4417dc616dc9df9fd05",
+      "bytes": 37966
+    },
+    "busybox-source-metadata/LICENSE": {
+      "sha256": "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548",
+      "bytes": 18348
+    },
+    "busybox-source-metadata/Makefile": {
+      "sha256": "4e6615d3ba798b8e4f0727971efd57b26fbbafe812f1d135b0a24f15a7a12e40",
+      "bytes": 42980
+    },
+    "busybox-source-metadata/provenance.json": {
+      "sha256": "0e051b2984607d8929e0e400fb8f889e7a15acf872aa10eb0637f32efba37518",
+      "bytes": 616
+    },
+    "busybox-source-metadata/README": {
+      "sha256": "3c63ce904e3edc8e01b1b2e6d5b079520d93b467eeacef71656b242fc1ed6cfc",
+      "bytes": 8755
+    },
+    "busybox-source-metadata/source-changes.patch": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "busybox-source-metadata/upstream-comparison.json": {
+      "sha256": "6e1c18e373923fa88e402be6b78b8242a721c010b40c72830a38600e2632903b",
+      "bytes": 208
+    },
+    "edk2-exynos/docs/A54X_LINUX_INPUT_R5.md": {
+      "sha256": "67536151b92557201df6ccc2c16b27cace8c3f75e2764dd735d02c463f317c1c",
+      "bytes": 13261,
+      "original_workspace_path": "edk2-exynos/docs/A54X_LINUX_INPUT_R5.md"
+    },
+    "edk2-exynos/docs/A54X_LINUX_INPUT_R6.md": {
+      "sha256": "273acd0eccb8741b551c12760ca40a114e0962e85aaf2b1147200ff4ea954899",
+      "bytes": 8368,
+      "original_workspace_path": "edk2-exynos/docs/A54X_LINUX_INPUT_R6.md"
+    },
+    "edk2-exynos/tools/linux-init/boot-success.sh": {
+      "sha256": "3b3cd5527f378defe3b2610329748421741046aea33f56245ce3be7cd95fb009",
+      "bytes": 387,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/boot-success.sh"
+    },
+    "edk2-exynos/tools/linux-init/fbterm.c": {
+      "sha256": "58e177d9c20c606b83d89a368cb4a1deec9b4886cab3d8bd530c166508d61af7",
+      "bytes": 41648,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/fbterm.c"
+    },
+    "edk2-exynos/tools/linux-init/fbtext.c": {
+      "sha256": "785cb19374c15de24743d46e886e4db81b1a3ad6dbbfe2b806976c186c8f9551",
+      "bytes": 26825,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/fbtext.c"
+    },
+    "edk2-exynos/tools/linux-init/input-snapshot-r5.sh": {
+      "sha256": "a33099760df68ba701844664942e880368309e1850a859292d6916d19d4041e2",
+      "bytes": 2584,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/input-snapshot-r5.sh"
+    },
+    "edk2-exynos/tools/linux-init/input-snapshot-r6.sh": {
+      "sha256": "0e56ac230f96305933d9e9398dc18a4f515d01bad8f10d1108ce15f5dc6e2cb5",
+      "bytes": 2864,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/input-snapshot-r6.sh"
+    },
+    "edk2-exynos/tools/linux-init/linux-input-inspect.c": {
+      "sha256": "572b8546e4603dd36004446de2c02dd0b73a1e2c481a5b81a4b80091d667d962",
+      "bytes": 16585,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/linux-input-inspect.c"
+    },
+    "edk2-exynos/tools/linux-init/linux-module-insert.c": {
+      "sha256": "6168924f2608c76ec39af68bca15d2c01aaa56984983e1f15b1c0bb389b6fbf3",
+      "bytes": 3607,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/linux-module-insert.c"
+    },
+    "edk2-exynos/tools/linux-init/load-input-r5.sh": {
+      "sha256": "32cb3249a9dec877a33c06283bd6f5b0cf424a286a5deb0f6adf406f475a1bd2",
+      "bytes": 9874,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/load-input-r5.sh"
+    },
+    "edk2-exynos/tools/linux-init/load-input-r6.sh": {
+      "sha256": "824d1a2a43b5cf30174ba39b4cbe9af5502b6d6b057acce379a7dcef1432b744",
+      "bytes": 14247,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/load-input-r6.sh"
+    },
+    "edk2-exynos/tools/linux-init/minimal-init-input-r5.sh": {
+      "sha256": "d6c991e5df32126b2c00d9557eb578f46c1dc7e50386538eca0f6da48538f567",
+      "bytes": 1824,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/minimal-init-input-r5.sh"
+    },
+    "edk2-exynos/tools/linux-init/minimal-init-input-r6.sh": {
+      "sha256": "63bfeb6c2b610636dcc6342e238ba46fb1889db3b65227520d4bc08cac4222c8",
+      "bytes": 1824,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/minimal-init-input-r6.sh"
+    },
+    "edk2-exynos/tools/linux-init/mkrootfs.py": {
+      "sha256": "935ea1f0ba0d962b66a67213b821659789c24f56de5c49bc7e2b6290148d4c42",
+      "bytes": 7244,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/mkrootfs.py"
+    },
+    "edk2-exynos/tools/linux-init/touch-monitor-input-r6.sh": {
+      "sha256": "2cf35131d56e891c77d95ce40aef41bdef5d06bff166e19cfcfe9796a5aaed3c",
+      "bytes": 23221,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/touch-monitor-input-r6.sh"
+    },
+    "edk2-exynos/tools/linux-init/touch-status-v1382.sh": {
+      "sha256": "29f3bdec119aa1bc75fb5ad45ab6406f17fbb2d253d5e21f06fbe3e9bc1a8d6b",
+      "bytes": 1133,
+      "original_workspace_path": "edk2-exynos/tools/linux-init/touch-status-v1382.sh"
+    },
+    "kernel-a54x/README_Kernel.txt": {
+      "sha256": "391c2b29e9d86e32c4ec2a8ec2363441441f613c53bb63b5af020bc06024acf8",
+      "bytes": 2495,
+      "original_workspace_path": "kernel-a54x/README_Kernel.txt"
+    },
+    "licenses/edk2-exynos-LICENSE": {
+      "sha256": "6d33993d6e17e6d9b6d1427141fe7beb06e7c9f4647e5ff03a3f1b8b0d2b7b0d",
+      "bytes": 2080,
+      "original_workspace_path": "edk2-exynos/LICENSE"
+    },
+    "licenses/GPL-2.0": {
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+      "bytes": 18729,
+      "original_workspace_path": "kernel-a54x/Kernel.tar/Kernel/LICENSES/preferred/GPL-2.0"
+    },
+    "licenses/linux-COPYING": {
+      "sha256": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+      "bytes": 496,
+      "original_workspace_path": "kernel-a54x/Kernel.tar/Kernel/COPYING"
+    },
+    "licenses/Linux-syscall-note": {
+      "sha256": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+      "bytes": 1258,
+      "original_workspace_path": "kernel-a54x/Kernel.tar/Kernel/LICENSES/exceptions/Linux-syscall-note"
+    },
+    "original-file-map.json": {
+      "sha256": "d017f0df98a854aace45c9f1744f5477848cb2f59ccdc81c0e4f2a2b46af6891",
+      "bytes": 9092
+    },
+    "out-a54x-linux-input-r6/driver-source/baseline-provenance.json": {
+      "sha256": "88df2a23af9c00d931cd76854e89479be31e10aaf95ef233ad688f9b72736fd9",
+      "bytes": 1080,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/baseline-provenance.json"
+    },
+    "out-a54x-linux-input-r6/driver-source/i2c-exynos5.c": {
+      "sha256": "4f64795087e581d6d549d960ff00f60d577c96ec9d103a8c8a3129ce49c439a6",
+      "bytes": 47083,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/i2c-exynos5.c"
+    },
+    "out-a54x-linux-input-r6/driver-source/i2c-exynos5.c.patch": {
+      "sha256": "e01bcabca63f0ded343b780560145b7ada1e3406a22ab161a36f7449a4e3f312",
+      "bytes": 6676,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/i2c-exynos5.c.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/legacy-axis-fix.patch": {
+      "sha256": "fa3435b4f8127ba8733e003ef17d2d2989ee7ecbb1b779b60a36868d4b13f404",
+      "bytes": 809,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/legacy-axis-fix.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/provenance.json": {
+      "sha256": "ec3ce9a6ed03ab3ceff2f7ea146b769154d1749e8c205cc9c8c4297c84c48d83",
+      "bytes": 1523,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/provenance.json"
+    },
+    "out-a54x-linux-input-r6/driver-source/r5-provenance.json": {
+      "sha256": "54a97c1096f2ceff943081e233520551ae048c6455ee8698e0f2015080dc6f37",
+      "bytes": 1311,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/r5-provenance.json"
+    },
+    "out-a54x-linux-input-r6/driver-source/registration-diagnostics.patch": {
+      "sha256": "779fa0a69ab18c4e22949570e8bad7f3641c25b3edbc6c17118dbf1cf2a8f1e2",
+      "bytes": 743,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/registration-diagnostics.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/sec_common_fn.c": {
+      "sha256": "a95528c8504a2ade46951df978c9db9e4f62938226513533adb7886baaa293c5",
+      "bytes": 61295,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/sec_common_fn.c"
+    },
+    "out-a54x-linux-input-r6/driver-source/sec_common_fn.c.baseline.patch": {
+      "sha256": "110c51b3a5fc1a7d9dc42c0fb4ce14a19a3f4d4b594507767ce78679d54066a1",
+      "bytes": 5991,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/sec_common_fn.c.baseline.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/sec_common_fn.c.patch": {
+      "sha256": "8ca0cb9c816d1593112227967c81b4ed3e6839328c7266c940b3c83381d09ffd",
+      "bytes": 6708,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/sec_common_fn.c.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/synaptics_core.c": {
+      "sha256": "f8403ce06cbbf22f8e4f411fe9041b1ce07f317f695ed801958fcb241b6397a1",
+      "bytes": 51165,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/synaptics_core.c"
+    },
+    "out-a54x-linux-input-r6/driver-source/synaptics_core.c.patch": {
+      "sha256": "866c8b3baeb8bd069d96562d2e644c8abc03d2ee2b9bc4cadc06e34817eccdb9",
+      "bytes": 13518,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/synaptics_core.c.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/synaptics_core.c.r5.patch": {
+      "sha256": "5fbbaad41c25e5c6d3112f2fbb7b8895e3a1dad113913d1d631ccb2734159d0c",
+      "bytes": 12889,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/synaptics_core.c.r5.patch"
+    },
+    "out-a54x-linux-input-r6/driver-source/synaptics_interrupt.c": {
+      "sha256": "c77722476d604d408b858a9affab65f45c958e7ba6905c139df00c5122d8877d",
+      "bytes": 34529,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/synaptics_interrupt.c"
+    },
+    "out-a54x-linux-input-r6/driver-source/synaptics_interrupt.c.patch": {
+      "sha256": "8970ec5ce3254160dbbfc98771b795fd76f4c3e531c83a3bafce969a1d9d551c",
+      "bytes": 4393,
+      "original_workspace_path": "out-a54x-linux-input-r6/driver-source/synaptics_interrupt.c.patch"
+    },
+    "out-a54x-linux-input-r6/kernel-abi-verification.json": {
+      "sha256": "99d6b6775f7a8ae7ceed9aef797d98c368516d579bb9297e6b947b03ac772b27",
+      "bytes": 11112,
+      "original_workspace_path": "out-a54x-linux-input-r6/kernel-abi-verification.json"
+    },
+    "out-a54x-linux-input-r6/kernel.config": {
+      "sha256": "132398cd292d46fd27b95b45a987c83b6a2c2862f522c48c17074d85f01b2a88",
+      "bytes": 238891,
+      "original_workspace_path": "out-a54x-linux-input-r6/kernel.config"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/gpio_keys.c": {
+      "sha256": "69356c7ebbc400d16847425783e0c6f6973e6c7df69119ee9f8bf4c7627c9a97",
+      "bytes": 26880,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/gpio_keys.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/key-edge-fix.patch": {
+      "sha256": "677be51056084600e1546f69437c3f21cf3e17f0c5ee05156302809bf775c2d9",
+      "bytes": 2424,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/key-edge-fix.patch"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/pmic_class.c": {
+      "sha256": "cc8e0e436faa4e2f911de2793584598260704f05d51b4be6a5f094ce25aa0998",
+      "bytes": 1323,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/pmic_class.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu15_core_8835.c": {
+      "sha256": "b62656694c70f065734b145ca373dc78bafe8633a0db2084a0e63676494de69d",
+      "bytes": 13157,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu15_core_8835.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu15_irq_8835.c": {
+      "sha256": "0b644cf4bda809f6048628fcba6ed7742f61f9dc7048ea0f63f49e234513156a",
+      "bytes": 16428,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu15_irq_8835.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu15_key_8835.c": {
+      "sha256": "0acdf6d49fc83d0232725b71f528f5a8701481792421da383a80381c9c9a6cb8",
+      "bytes": 14324,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu15_key_8835.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu15_key_8835.stock.c": {
+      "sha256": "a239792c161748af36d1c6d330d6b24c46f87fa54f053c76e22f53ceb96b4924",
+      "bytes": 13790,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu15_key_8835.stock.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu16_core_8835.c": {
+      "sha256": "0faceb6805ea8a9fc118180a9da48ce6b1a26d0caf36c3be9deaf901173b85fb",
+      "bytes": 8760,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu16_core_8835.c"
+    },
+    "out-a54x-linux-input-r6/key-driver-source/s2mpu16_notifier_8835.c": {
+      "sha256": "e4a1a8956507e585d4f3e8b5976045a184001e96b2a346116e3edc64d6ef67ba",
+      "bytes": 12629,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-driver-source/s2mpu16_notifier_8835.c"
+    },
+    "out-a54x-linux-input-r6/key-edge-provenance.json": {
+      "sha256": "d3c713f1f1ea494bcb0a44fa949ab13a837437e55e9ffb59a6977a924dff3613",
+      "bytes": 468,
+      "original_workspace_path": "out-a54x-linux-input-r6/key-edge-provenance.json"
+    },
+    "out-a54x-linux-input-r6/module-load-order.txt": {
+      "sha256": "7fb6bc766b20984ae77edb39ec0713e317c2188428d67712f811b884fb3ba152",
+      "bytes": 760,
+      "original_workspace_path": "out-a54x-linux-input-r6/module-load-order.txt"
+    },
+    "out-a54x-linux-input-r6/module-verification.json": {
+      "sha256": "bf06cad9fd188a844caf175ebac076998b302796fc4611bea93f7b81119bfaca",
+      "bytes": 17241,
+      "original_workspace_path": "out-a54x-linux-input-r6/module-verification.json"
+    },
+    "out-a54x-linux-input-r6/modules-only.symvers": {
+      "sha256": "5cafb13a8f5ca81a7d82fed668e3b9fe5cb54f5ad8bd5f5e0fb363d088e4a802",
+      "bytes": 81228,
+      "original_workspace_path": "out-a54x-linux-input-r6/modules-only.symvers"
+    },
+    "out-a54x-linux-input-r6/README.md": {
+      "sha256": "273acd0eccb8741b551c12760ca40a114e0962e85aaf2b1147200ff4ea954899",
+      "bytes": 8368,
+      "original_workspace_path": "out-a54x-linux-input-r6/README.md"
+    },
+    "out-a54x-linux-input-r6/registration-host-harness.c": {
+      "sha256": "076a3710fb80bbaeaed580867a8f3ba526aa5c0009642925185e2f4c230c46f0",
+      "bytes": 3013,
+      "original_workspace_path": "out-a54x-linux-input-r6/registration-host-harness.c"
+    },
+    "out-a54x-linux-input-r6/touch-load-closure.txt": {
+      "sha256": "cf72e7e615daea3d1cafabef74be9f61ab29888766c9ce910f104ca1561078f1",
+      "bytes": 692,
+      "original_workspace_path": "out-a54x-linux-input-r6/touch-load-closure.txt"
+    },
+    "out-a54x-linux-input-r6/vmlinux.symvers": {
+      "sha256": "296c90f02faa4c87260f14c0ae6cdd1059c7efba921aaae1eff61f2e4e9dbecb",
+      "bytes": 481819,
+      "original_workspace_path": "out-a54x-linux-input-r6/vmlinux.symvers"
+    },
+    "out-v1372-linux/busybox.config": {
+      "sha256": "1ab6eee89b959738e5a6229dff5c3d375ac1ad7b7cb3ff78d8ef07fc97b328ec",
+      "bytes": 632,
+      "original_workspace_path": "out-v1372-linux/busybox.config"
+    },
+    "out-v1382-linux/display-source/a54x_boot_display.c": {
+      "sha256": "73dfe3ff43c44a149ff3b9f9184d391f2776ba6de3e6bdd9a673ae936b139875",
+      "bytes": 4794,
+      "original_workspace_path": "out-v1382-linux/display-source/a54x_boot_display.c"
+    },
+    "out-v1382-linux/display-source/Makefile": {
+      "sha256": "7a1eb0b7c415aa4693eed341899959390e731af06310072c0ba440def8305584",
+      "bytes": 29,
+      "original_workspace_path": "out-v1382-linux/display-source/Makefile"
+    },
+    "README.md": {
+      "sha256": "22053d593b44c16be1edf1272ad63df8ad1bddc26a19d47856721575034104cb",
+      "bytes": 4416
+    },
+    "scripts/audit-a54x-linux-input-r5.py": {
+      "sha256": "6dfe161ac5c812c8a1c792478558a2738f79998813adaa57ce5867e707518ad3",
+      "bytes": 4247,
+      "original_workspace_path": "scripts/audit-a54x-linux-input-r5.py"
+    },
+    "scripts/audit-a54x-linux-input-r6.py": {
+      "sha256": "9ff5352bb55b39490e5d3cbca3cb5670413c7d5a0902f4b2ed13bbc39f3f0c89",
+      "bytes": 4744,
+      "original_workspace_path": "scripts/audit-a54x-linux-input-r6.py"
+    },
+    "scripts/build-a54x-linux-input-r5.sh": {
+      "sha256": "afdf9d8bc0173ac37350f27c3a8668eebeeecc456a20cb827142252dee174b10",
+      "bytes": 1262,
+      "original_workspace_path": "scripts/build-a54x-linux-input-r5.sh"
+    },
+    "scripts/build-a54x-linux-input-r6.sh": {
+      "sha256": "12c4155babc5dc7320fea6e48ae4760d1a9a50ee6fb94d8bfe2ff3a57ca494a1",
+      "bytes": 1618,
+      "original_workspace_path": "scripts/build-a54x-linux-input-r6.sh"
+    },
+    "scripts/build-a54x-linux-key-edge-r5.py": {
+      "sha256": "8369c34427e26a527ddcdebe7fd48242fe82bcb79385a548d3602eed3b293785",
+      "bytes": 5508,
+      "original_workspace_path": "scripts/build-a54x-linux-key-edge-r5.py"
+    },
+    "scripts/build-a54x-linux-keys-r5.sh": {
+      "sha256": "b3afc7acd6876139e5d29e0e51db0604b892f07d2e3dfa702085a9c8802832d1",
+      "bytes": 2427,
+      "original_workspace_path": "scripts/build-a54x-linux-keys-r5.sh"
+    },
+    "scripts/build-a54x-linux-touch-r5.py": {
+      "sha256": "b85699cfd487c3ef098f8e7613c74a01f54c785e37b8916d0ad3e7e928704f23",
+      "bytes": 8109,
+      "original_workspace_path": "scripts/build-a54x-linux-touch-r5.py"
+    },
+    "scripts/build-a54x-linux-touch-r5.sh": {
+      "sha256": "2993512aa64bf05324b492c4f007113b766631787e6cf653ab82bce9bdf68c60",
+      "bytes": 2177,
+      "original_workspace_path": "scripts/build-a54x-linux-touch-r5.sh"
+    },
+    "scripts/build-a54x-linux-touch-r6.py": {
+      "sha256": "387f788233d0999310c9459e21f3b64ae0ef7bf5875b34ee8f228773509bf6a1",
+      "bytes": 9579,
+      "original_workspace_path": "scripts/build-a54x-linux-touch-r6.py"
+    },
+    "scripts/build-a54x-linux-touch-r6.sh": {
+      "sha256": "ff34f513f4bffb3e5ac0c2fadc0dacda05496261fdaa21fe90d42a25ee3f3b26",
+      "bytes": 2231,
+      "original_workspace_path": "scripts/build-a54x-linux-touch-r6.sh"
+    },
+    "scripts/build-touch1372.sh": {
+      "sha256": "cea99410530bb24104d57eb2219787a10d71cbc9aa352726e31ca6b2c4ca798d",
+      "bytes": 1683,
+      "original_workspace_path": "scripts/build-touch1372.sh"
+    },
+    "scripts/buildbusybox1372.py": {
+      "sha256": "c202ed7d33a9354d8718f768ecf9cc50c5a953a4ab8a4dbf7d36e2efa7d37919",
+      "bytes": 2563,
+      "original_workspace_path": "scripts/buildbusybox1372.py"
+    },
+    "scripts/integrate-a54x-linux-input-r5.py": {
+      "sha256": "4c4a3dedd21444422e001f78f73ea0010676d5d348f608adf66bcdfe94cc79ac",
+      "bytes": 3069,
+      "original_workspace_path": "scripts/integrate-a54x-linux-input-r5.py"
+    },
+    "scripts/integrate-a54x-linux-input-r6.py": {
+      "sha256": "cca48583a314d861110f6188947ee165c42c32d699e3cabefa7ddcb7bf08ef8d",
+      "bytes": 3069,
+      "original_workspace_path": "scripts/integrate-a54x-linux-input-r6.py"
+    },
+    "scripts/package-a54x-linux-input-r5.py": {
+      "sha256": "613d31a4ba0c4e233c52cd3bcd5896a837436b98ab809fc3903510191c892b2b",
+      "bytes": 10738,
+      "original_workspace_path": "scripts/package-a54x-linux-input-r5.py"
+    },
+    "scripts/package-a54x-linux-input-r6.py": {
+      "sha256": "35fb3ab59842b3c238ae9eddad896d85a897d64989da726c1ca5a8d10c1e4653",
+      "bytes": 13677,
+      "original_workspace_path": "scripts/package-a54x-linux-input-r6.py"
+    },
+    "scripts/package1382.py": {
+      "sha256": "e293eca4f52c335b8c020a07ceae349a8db1311c5c848ab663379092010147cb",
+      "bytes": 12552,
+      "original_workspace_path": "scripts/package1382.py"
+    },
+    "scripts/prepare-a54x-linux-input-r6.py": {
+      "sha256": "966400e6920fa044eec0f5a6ed728c96e53483820770855378f909249dd3b94e",
+      "bytes": 2244,
+      "original_workspace_path": "scripts/prepare-a54x-linux-input-r6.py"
+    },
+    "scripts/prepare-a54x-linux-keys-r5.py": {
+      "sha256": "1c5cc772dc4ae496be01c2d7112c4a717a171e78f9defcba9f2ebb3723501ddd",
+      "bytes": 17497,
+      "original_workspace_path": "scripts/prepare-a54x-linux-keys-r5.py"
+    },
+    "scripts/preparemodules1372.py": {
+      "sha256": "de8f3df64b31b7ee153f257fb7f222ea6e464707c921225d0086310818a6dbce",
+      "bytes": 5462,
+      "original_workspace_path": "scripts/preparemodules1372.py"
+    },
+    "scripts/report-a54x-linux-input-r5.py": {
+      "sha256": "f951c5fc95645badc2297c31025535f260a53fb1cf41f84a4744c91a79f1e64d",
+      "bytes": 6391,
+      "original_workspace_path": "scripts/report-a54x-linux-input-r5.py"
+    },
+    "scripts/report-a54x-linux-input-r6.py": {
+      "sha256": "0f93207447725f1c611ce0e00cd343b7d183a7a5f5fcd0b1f7ad9063617a5926",
+      "bytes": 7502,
+      "original_workspace_path": "scripts/report-a54x-linux-input-r6.py"
+    },
+    "scripts/test-a54x-linux-key-edge-r5.py": {
+      "sha256": "10f1b65d182474cfb71011c985967f2daaefe8779e5fe8bc052919f9711effff",
+      "bytes": 8068,
+      "original_workspace_path": "scripts/test-a54x-linux-key-edge-r5.py"
+    },
+    "scripts/test-a54x-linux-loader-r6.c": {
+      "sha256": "80cb255ae15c42f9f0ee03cbc3034df94700c327101f9409aed00e299e36925c",
+      "bytes": 2977,
+      "original_workspace_path": "scripts/test-a54x-linux-loader-r6.c"
+    },
+    "scripts/test-a54x-linux-loader-r6.py": {
+      "sha256": "aa5ae131dc597ab10a7496c96eac05528db5260fccfe83cb833b07fa35b39b26",
+      "bytes": 18393,
+      "original_workspace_path": "scripts/test-a54x-linux-loader-r6.py"
+    },
+    "scripts/test-a54x-linux-monitor-r6.py": {
+      "sha256": "9eb98f3f478764e477bc15f83d7144afc09a19ddc09e2c5925bcb1e1b64dc59d",
+      "bytes": 33813,
+      "original_workspace_path": "scripts/test-a54x-linux-monitor-r6.py"
+    },
+    "scripts/test-a54x-linux-registration-r6.py": {
+      "sha256": "62cacf5056a3aff7a600fca746c624b2b75a2fd67d7529b50177231da3b1bfcd",
+      "bytes": 7099,
+      "original_workspace_path": "scripts/test-a54x-linux-registration-r6.py"
+    },
+    "scripts/test-a54x-linux-touch-r5.py": {
+      "sha256": "409b322738ccf735c66ab3fcc669e97dacbfbd554f964303a7a959e0367fd12c",
+      "bytes": 10808,
+      "original_workspace_path": "scripts/test-a54x-linux-touch-r5.py"
+    },
+    "scripts/test-linux-input-inspect.c": {
+      "sha256": "912f01aba9c808d4b388dad695b20530aa33d979b761082e6a98aa9193f85c7c",
+      "bytes": 5135,
+      "original_workspace_path": "scripts/test-linux-input-inspect.c"
+    },
+    "scripts/test-linux-input-inspect.py": {
+      "sha256": "e534d139a934fcff9a5a90403dd8820d6e592c506dc7d8bef8f3455f9e6f134f",
+      "bytes": 5499,
+      "original_workspace_path": "scripts/test-linux-input-inspect.py"
+    },
+    "scripts/test-linux-input-r5.py": {
+      "sha256": "d79a7c603f037f750079767fb8e3d567a1f589b210584ce5524355a740f5d1ec",
+      "bytes": 4221,
+      "original_workspace_path": "scripts/test-linux-input-r5.py"
+    },
+    "scripts/test-linux-input-r6.py": {
+      "sha256": "a9ee2e1167e2255528ed1f476ea845b0951b520fbb364835f7c0af85bc30e70d",
+      "bytes": 5267,
+      "original_workspace_path": "scripts/test-linux-input-r6.py"
+    },
+    "scripts/test-render1382.c": {
+      "sha256": "3a88a6c785dc544fe37c2d28ff6829f3e10ed813b902fd7ca35cd28b05737efe",
+      "bytes": 3394,
+      "original_workspace_path": "scripts/test-render1382.c"
+    },
+    "scripts/v1369-linux.sh": {
+      "sha256": "43942594fb038cfbd7c6c7344c3ae5fd6d6bd589ed2ee40929bc2a340c565bce",
+      "bytes": 8073,
+      "original_workspace_path": "scripts/v1369-linux.sh"
+    },
+    "scripts/verify1382.py": {
+      "sha256": "b42bd4db24c88efeec70e30f0511efc6ab13c950ab47f2fe2beafe7157ba1b33",
+      "bytes": 16749,
+      "original_workspace_path": "scripts/verify1382.py"
+    }
+  }
+}

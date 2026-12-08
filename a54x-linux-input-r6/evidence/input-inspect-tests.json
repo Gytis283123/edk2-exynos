@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "checks": [
+    "native_asan_ubsan",
+    "aarch64_qemu",
+    "actual_static_arm_cli_inventory_and_rejection"
+  ],
+  "phone_hardware_tested": false,
+  "synthetic_decoder_tests_only": true,
+  "source_sha256": "572b8546e4603dd36004446de2c02dd0b73a1e2c481a5b81a4b80091d667d962",
+  "binary_sha256": "251e657a62ae1643c21b05bb13d1d83f9b98f3b246b3eab7e035e521a2a6fd46",
+  "binary_bytes": 569200,
+  "read_only_evdev": true,
+  "no_grab_no_injection_no_power_action": true,
+  "idle_and_reopen_never_invent_release": true,
+  "same_position_retouch_retains_only_session_observed_coordinates": true
+}

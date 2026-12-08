@@ -9,8 +9,8 @@
 // Freestanding for the target: no libc, raw Linux syscalls, static binary.
 //
 // Build (target, on this host):
-//   aarch64-none-linux-gnu-gcc -static -nostdlib -O2 -fno-stack-protector \
-//       -fno-builtin -o fbtext fbtext.c
+//   aarch64-none-linux-gnu-gcc -static -nostdlib -O2 -fno-stack-protector
+//       -fno-builtin -o fbtext fbtext.c (join these two lines)
 // Build (layout check on the host):
 //   gcc -DHOST -O2 -o fbtext_host fbtext.c && ./fbtext_host out.ppm
 
@@ -138,6 +138,7 @@ static u32 *map_phys(long fd, u64 len, u64 off)
 {
 #ifdef HOST
   (void)fd;
+  (void)off;
   return (u32 *)calloc(1, (size_t)len);
 #else
   return (u32 *)sc6(NR_MMAP, 0, (long)len, 3, 1, fd, (long)off);
@@ -882,6 +883,7 @@ static void describe_geometry(void)
   zcpy(fb_disp, disp, (u64)(o - disp) + 1);
 }
 
+#ifndef FBTEXT_LIBRARY
 #ifndef HOST
 __attribute__((used, noreturn)) void fbtext_main(void)
 {
@@ -961,3 +963,4 @@ int main(int argc, char **argv)
   return 0;
 }
 #endif
+#endif /* FBTEXT_LIBRARY */

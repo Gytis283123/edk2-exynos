@@ -1,0 +1,50 @@
+[
+  {
+    "name": "pmic_class.ko",
+    "source": "drivers/regulator/samsung/pmic/pmic_class.ko",
+    "bytes": 18016,
+    "sha256": "c756bef117dd69c47d2acd80eb9bc64fc223682bac0404c9b430dab5007a4bec",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 8,
+    "depends": "",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu16_mfd.ko",
+    "source": "drivers/mfd/samsung/pmic/s2mpu16_mfd.ko",
+    "bytes": 41088,
+    "sha256": "1d407d0d9588e44914127be1ac5085ffb63e4356f40d0dbe86aa4373d77954f2",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 35,
+    "depends": "pmic_class,exynos_acpm",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu15_mfd.ko",
+    "source": "drivers/mfd/samsung/pmic/s2mpu15_mfd.ko",
+    "bytes": 42936,
+    "sha256": "fc3210c71289a604e062290d3adfb627f72d686a713340db18c080b482061550",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 47,
+    "depends": "s2mpu16_mfd,exynos_acpm",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  },
+  {
+    "name": "s2mpu15_key_8835.ko",
+    "source": "drivers/input/keyboard/samsung/pmic/s2mpu15_key_8835.ko",
+    "bytes": 30592,
+    "sha256": "34d2344fccba73ba851a901a7f6cdc9154d6609555bf5e1d594f551d3d2bb82f",
+    "vermagic": "5.15.180 SMP preempt mod_unload modversions aarch64",
+    "checked_symbol_crcs": 33,
+    "depends": "",
+    "softdep": "",
+    "signer": "",
+    "license": "GPL"
+  }
+]

@@ -1,0 +1,29 @@
+--- a/drivers/input/sec_input/synaptics/synaptics_core.c
++++ b/drivers/input/sec_input/synaptics/synaptics_core.c
+@@ -1759,7 +1759,26 @@
+ 	},
+ };
+ 
++#ifdef A54X_RAMROOT_TOUCH
++static int __init synaptics_ts_driver_init(void)
++{
++	int ret;
++
++	pr_info("A54X_TOUCH register enter\n");
++	ret = i2c_register_driver(THIS_MODULE, &synaptics_ts_driver);
++	pr_info("A54X_TOUCH register return=%d\n", ret);
++	return ret;
++}
++module_init(synaptics_ts_driver_init);
++
++static void __exit synaptics_ts_driver_exit(void)
++{
++	i2c_del_driver(&synaptics_ts_driver);
++}
++module_exit(synaptics_ts_driver_exit);
++#else
+ module_i2c_driver(synaptics_ts_driver);
++#endif
+ 
+ MODULE_SOFTDEP("pre: acpm-mfd-bus");
+ MODULE_DESCRIPTION("synaptics TouchScreen driver");

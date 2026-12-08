@@ -1,0 +1,28 @@
+--- a/drivers/input/sec_input/sec_common_fn.c
++++ b/drivers/input/sec_input/sec_common_fn.c
+@@ -844,8 +844,13 @@
+ {
+ 	struct sec_ts_plat_data *pdata = dev->platform_data;
+ 
+-	if (pdata->fill_slot)
++	if (pdata->fill_slot) {
++#ifdef A54X_RAMROOT_TOUCH
++		/* Derive legacy axes from the hardware slots updated in this frame. */
++		input_mt_sync_frame(pdata->input_dev);
++#endif
+ 		input_sync(pdata->input_dev);
++	}
+ 	pdata->fill_slot = false;
+ }
+ EXPORT_SYMBOL(sec_input_coord_event_sync_slot);
+@@ -897,6 +902,10 @@
+ 	pdata->touch_count = 0;
+ 	pdata->hw_param.check_multi = 0;
+ 
++#ifdef A54X_RAMROOT_TOUCH
++	/* All tracked slots above are now inactive; synchronize that release. */
++	input_mt_sync_frame(pdata->input_dev);
++#endif
+ 	input_sync(pdata->input_dev);
+ }
+ EXPORT_SYMBOL(sec_input_release_all_finger);
